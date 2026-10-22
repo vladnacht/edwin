@@ -1,0 +1,187 @@
+"""Voice conversation at the Mac: hear a sentence with the assistant's name → think → speak.
+
+Speech near the Mac is transcribed locally, live, while it is being spoken; only
+sentences that contain the assistant's name are sent to Claude — except during the
+few seconds after a reply, when the conversation simply continues.
+"""
+
+import asyncio
+import logging
+import shutil
+
+import numpy as np
+
+from .. import tools
+from ..brain import Brain
+from ..config import settings
+from ..web import events
+from . import hearing, tts
+from .recorder import CLAP, Mic, record_utterance
+from .tts import Speaker
+
+log = logging.getLogger("jarvis.voice")
+
+FOLLOW_UP_WINDOW = 5.0  # seconds after a reply during which the owner may continue without the name
+ACK_DELAY = 1.8  # last resort: a neutral « Un instant, Monsieur. » if Claude has not said a word by then
+KEEP_ALIVE = 40.0  # during long work (a delegated task), say « Toujours en cours » this often
+CALL_WAIT = 6.0  # after « Monsieur ? », how long to wait for the actual request
+
+
+def _show_live(text: str) -> None:
+    """Rewrite one dim terminal line with what is being heard right now."""
+    width = shutil.get_terminal_size().columns - 4
+    print(f"\r\033[2K\033[2m… {text[-width:]}\033[0m", end="", flush=True)
+
+
+def _looks_like_speech(text: str, language: str) -> bool:
+    """Hide what Whisper invents on background noise: lone words, other languages or scripts."""
+    latin = all(ord(c) < 0x250 or not c.isalpha() for c in text)
+    return language in hearing.LANGUAGES and latin and len(text.split()) > 1
+
+
+class LiveTranscript:
+    """Transcribes an utterance while it is spoken, so the text is ready when the speaker stops."""
+
+    def __init__(self) -> None:
+        self._task: asyncio.Task | None = None
+        self._covered = 0  # samples of speech already transcribed
+        self.text, self.language = "", "fr"
+
+    def update(self, audio: np.ndarray, voiced_until: int) -> None:
+        if not hearing.is_local():  # a cloud engine is transcribed once, at the end
+            return
+        if voiced_until > self._covered and (self._task is None or self._task.done()):
+            self._task = asyncio.create_task(self._run(audio, voiced_until))
+
+    async def _run(self, audio: np.ndarray, voiced_until: int) -> None:
+        self.text, self.language = await hearing.transcribe(audio)
+        self._covered = voiced_until
+        if _looks_like_speech(self.text, self.language):
+            _show_live(self.text)
+            events.text("hearing", self.text)
+
+    async def final(self, audio: np.ndarray, voiced_until: int) -> tuple[str, str]:
+        if self._task:
+            await self._task
+        if self._covered < voiced_until:  # speech went on after the last live pass
+            self.text, self.language = await hearing.transcribe(audio)
+        print("\r\033[2K", end="", flush=True)
+        return self.text, self.language
+
+
+async def _listen(mic: Mic, start_timeout: float, claps: bool = False) -> tuple[str, str] | str | None:
+    """Record one utterance, transcribing it live; return (text, language), or CLAP after two claps."""
+    live = LiveTranscript()
+    voiced_until = 0
+
+    def on_progress(audio: np.ndarray, until: int) -> None:
+        nonlocal voiced_until
+        voiced_until = until
+        live.update(audio, until)
+        tail = audio[-1280:].astype(np.float32)
+        events.level(float(np.sqrt(np.mean(tail * tail)) / 4000))
+
+    audio = await record_utterance(mic, start_timeout=start_timeout, on_progress=on_progress, claps=claps)
+    if audio is None or audio is CLAP:
+        return audio
+    return await live.final(audio, voiced_until or len(audio))
+
+
+async def _late_acknowledgement(language: str, started: asyncio.Event) -> None:
+    """A person says « un instant » only when the answer takes a while; so does Kairos."""
+    try:
+        await asyncio.wait_for(started.wait(), ACK_DELAY)
+    except TimeoutError:
+        await tts.acknowledge(language)
+
+
+async def _keep_alive(language: str, last_activity: list[float]) -> None:
+    """A delegated task can take minutes: say so now and then instead of staying silent."""
+    loop = asyncio.get_running_loop()
+    while True:
+        await asyncio.sleep(5)
+        if loop.time() - last_activity[0] >= KEEP_ALIVE:
+            last_activity[0] = loop.time()
+            await tts.still_working(language)
+
+
+async def _answer(brain: Brain, text: str, language: str) -> tuple[str, Speaker]:
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    speaker = Speaker(language)
+    filler = asyncio.create_task(_late_acknowledgement(language, started))
+    last_activity = [loop.time()]
+    keep_alive = asyncio.create_task(_keep_alive(language, last_activity))
+
+    reply_so_far = ""
+
+    async def on_text(delta: str) -> None:
+        nonlocal reply_so_far
+        started.set()
+        last_activity[0] = loop.time()
+        reply_so_far += delta
+        events.text("answering", reply_so_far)
+        await speaker.feed(delta)
+
+    try:
+        reply = await brain.ask(text, f"voix · langue: {language}", on_text)
+    finally:
+        started.set()
+        keep_alive.cancel()
+    await filler
+    await speaker.finish()
+    return reply, speaker
+
+
+async def run(brain: Brain) -> None:
+    loop = asyncio.get_running_loop()
+    print("Préparation : reconnaissance vocale, phrases instantanées, connexion à Claude…")
+    await asyncio.gather(hearing.warm_up(), tts.prepare_phrases(), brain.warm_up())
+    name = settings.assistant_name
+    follow_up_until = 0.0
+    with Mic() as mic:
+        print(f"🎙️  À l'écoute — dites « {name} » dans votre phrase, ou frappez deux fois dans vos mains.")
+        while True:
+            remaining = follow_up_until - loop.time()
+            in_follow_up = remaining > 0
+            events.fire("listening" if in_follow_up else "idle")
+            heard = await _listen(mic, start_timeout=remaining if in_follow_up else float("inf"), claps=True)
+            heard_at = loop.time()
+            if heard is None:  # the follow-up window closed quietly
+                continue
+            if heard is CLAP:
+                text, language, called = "", "fr", True
+            else:
+                text, language = heard
+                addressed = hearing.addresses_me(text) or (in_follow_up and _looks_like_speech(text, language))
+                if not addressed:
+                    log.debug("ignored: %r", text)
+                    continue
+                called = hearing.is_name_only(text)
+            try:
+                if called:  # « Kairos ? », « Bonjour Kairos » or two claps: answer « Monsieur ? » and wait
+                    await tts.answer_call(language)
+                    mic.drain()
+                    events.fire("listening")
+                    heard = await _listen(mic, start_timeout=CALL_WAIT)
+                    if not heard or not heard[0]:
+                        continue
+                    text, language = heard
+                    heard_at = loop.time()
+                print(f"vous › {text}")
+                events.fire("thinking", text=text)
+                reply, speaker = await _answer(brain, text, language)
+                print(f"{name.lower()} › {reply}")
+                events.fire("idle", reply=reply)
+                if speaker.first_sound_at:
+                    log.info("latency: first sound %.2fs after recording ended", speaker.first_sound_at - heard_at)
+            except Exception:
+                log.exception("Voice turn failed")
+                print("⚠️  Un problème est survenu ; détails dans data/logs/jarvis.log")
+
+            if tools.stop_requested:
+                print(f"{name} s'éteint. À bientôt.")
+                return
+            await asyncio.sleep(0.3)  # let the speakers' last echo die out
+            mic.drain()  # forget what the mic picked up while the assistant was busy or speaking
+            follow_up_until = loop.time() + FOLLOW_UP_WINDOW
