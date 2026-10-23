@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, type Permission, type Provider, type SetupData } from "./api";
+import { api, type IMessageStatus, type Permission, type Provider, type Result, type SetupData } from "./api";
 
 export interface Notice {
   kind: "ok" | "bad";
@@ -111,18 +111,27 @@ export function ConnectionsPanel({ notice }: { notice?: Notice | null }) {
 }
 
 function IMessage({ setup }: { setup: SetupData }) {
-  const [target, setTarget] = useState(setup.values.IMESSAGE_SSH_TARGET || "jarvis@localhost");
   const [handles, setHandles] = useState(setup.values.OWNER_HANDLES || "");
-  const [status, setStatus] = useState<{ configured: boolean; connected: boolean; detail: string } | null>(null);
-  const [busy, setBusy] = useState(false);
-  useEffect(() => { api.imessageStatus().then(setStatus); }, []);
+  const [briefing, setBriefing] = useState(setup.values.BRIEFING_TIME ?? "08:00");
+  const [status, setStatus] = useState<IMessageStatus | null>(null);
+  const [result, setResult] = useState<Result | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const refresh = (fresh = true) => api.imessageStatus(fresh).then(setStatus);
+  useEffect(() => { refresh(false); }, []);
+  useEffect(() => {
+    if (!status?.installing) return;
+    const id = window.setInterval(() => refresh(), 5000);
+    return () => window.clearInterval(id);
+  }, [status?.installing]);
 
-  const test = async () => {
-    setBusy(true);
+  const run = async (name: string, fn: () => Promise<Result>, save = false) => {
+    setBusy(name); setResult(null);
     try {
-      await api.save({ IMESSAGE_SSH_TARGET: target, OWNER_HANDLES: handles, IMESSAGE_ENABLED: "true" });
-      setStatus(await api.imessageStatus(true));
-    } finally { setBusy(false); }
+      if (save) await api.save({ OWNER_HANDLES: handles, BRIEFING_TIME: briefing });
+      const r = await fn();
+      setResult(r);
+      await refresh();
+    } finally { setBusy(null); }
   };
 
   return (
@@ -130,32 +139,41 @@ function IMessage({ setup }: { setup: SetupData }) {
       <div className="row" style={{ justifyContent: "space-between" }}>
         <h1 style={{ margin: 0 }}>iMessage</h1>
         <span className={`result ${status?.connected ? "ok" : ""}`} style={{ margin: 0 }}>
-          {status ? (status.connected ? "✓ Connecté" : status.detail) : "Vérification…"}
+          {status ? (status.connected ? `✓ Connecté — ${status.account}` : status.detail) : "Vérification…"}
         </span>
       </div>
       <p className="lead" style={{ marginTop: 10 }}>
-        Parler avec l'assistant depuis votre iPhone (texte et mémos vocaux), recevoir le point du matin et les alertes. L'assistant a son propre identifiant Apple, dans un second compte macOS, que cette page pilote. macOS uniquement.
+        Parler avec l'assistant depuis votre iPhone, dans votre fil « à moi-même » de Messages (texte et mémos vocaux), recevoir le point du matin et les alertes. Il utilise votre compte déjà connecté sur ce Mac et ne lit que ce fil. macOS uniquement.
       </p>
-      <details open={!status?.connected}>
-        <summary>Mise en place — une fois, sur ce Mac</summary>
-        <ol className="hint" style={{ margin: "8px 0 0 18px", padding: 0 }}>
-          <li>Créez un identifiant Apple pour l'assistant (une adresse e-mail libre suffit).</li>
-          <li>Réglages Système → Utilisateurs et groupes : ajoutez un utilisateur standard <b>jarvis</b>. Ouvrez une session avec lui, connectez Messages à cet identifiant Apple, et envoyez-vous un message test.</li>
-          <li>Dans la session <b>jarvis</b>, installez l'outil de messagerie : <code>brew install steipete/tap/imsg</code>.</li>
-          <li>Réglages Système → Général → Partage → Connexion à distance : activée pour <b>jarvis</b>, avec « Autoriser l'accès complet au disque ».</li>
-          <li>De retour sur votre session, dans le Terminal : <code>ssh-copy-id {target}</code> (mot de passe de jarvis demandé une fois).</li>
-          <li>Renseignez ci-dessous votre numéro et votre adresse Apple ID, puis « Tester ».</li>
-        </ol>
-      </details>
-      <label>Compte de l'assistant (SSH)</label>
-      <input type="text" value={target} onChange={(e) => setTarget(e.target.value)} placeholder="jarvis@localhost" />
-      <label>Vos identifiants iMessage — seuls ceux-ci peuvent lui parler (numéro, e-mail ; séparés par des virgules)</label>
-      <input type="text" value={handles} onChange={(e) => setHandles(e.target.value)} placeholder="+33612345678, vous@icloud.com" />
-      <div className="row" style={{ marginTop: 12 }}>
-        <button className="btn primary" disabled={busy} onClick={test}>{busy ? "Test en cours…" : "Enregistrer et tester"}</button>
+      <div className="checks">
+        {status?.steps?.map((s) => (
+          <div key={s.id} className="check" style={{ alignItems: "center" }}>
+            <span>{s.label}</span>
+            <span className="row" style={{ justifyContent: "flex-end", flexWrap: "nowrap" }}>
+              <small style={{ color: s.ok ? "var(--ok)" : "var(--bad)" }}>{s.ok ? "✓" : "✗"} {s.detail}</small>
+              {!s.ok && s.id === "tool" && <button className="btn small" disabled={!!busy || status.installing} onClick={() => run("install", api.imessageInstall)}>{status.installing ? "Installation…" : "Installer"}</button>}
+              {!s.ok && s.id === "disk" && <button className="btn small" onClick={() => api.openPermission("fulldisk")}>Accorder</button>}
+            </span>
+          </div>
+        ))}
       </div>
+      <label>Votre numéro ou votre adresse Apple ID (tel qu'il apparaît dans Messages ; plusieurs, séparés par des virgules)</label>
+      <input type="text" value={handles} onChange={(e) => setHandles(e.target.value)} placeholder="+33612345678, vous@icloud.com" />
+      <label>Point du matin par iMessage, jours ouvrables (vide = désactivé)</label>
+      <input type="text" value={briefing} onChange={(e) => setBriefing(e.target.value)} placeholder="08:00" style={{ width: 120 }} />
+      <div className="row" style={{ marginTop: 12 }}>
+        <button className="btn primary" disabled={!!busy} onClick={() => run("detect", api.imessageDetect, true)}>{busy === "detect" ? "Recherche…" : "Enregistrer et détecter le fil"}</button>
+        <button className="btn" disabled={!!busy || !status?.steps?.every((s) => s.ok)} onClick={() => run("test", api.imessageTest)}>{busy === "test" ? "Envoi…" : "Envoyer un message test"}</button>
+      </div>
+      <ResultLineLocal r={result} />
+      <div className="hint" style={{ marginTop: 10 }}>Après avoir accordé l'accès au disque, redémarrez l'assistant (■ puis ▶ sur la page principale) pour qu'il voie vos messages.</div>
     </div>
   );
+}
+
+function ResultLineLocal({ r }: { r: Result | null }) {
+  if (!r) return null;
+  return <div className={`result ${r.ok ? "ok" : "bad"}`}>{r.ok ? "✓" : "✗"} {r.detail}</div>;
 }
 
 const OS_LABEL: Record<string, string> = { Darwin: "macOS", Windows: "Windows", Linux: "Linux" };

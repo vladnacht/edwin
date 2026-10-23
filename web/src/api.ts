@@ -52,6 +52,15 @@ export interface Voice {
   library: boolean;
 }
 
+export interface IMessageStatus {
+  configured: boolean;
+  connected: boolean;
+  detail: string;
+  account: string;
+  installing?: boolean;
+  steps?: { id: string; label: string; ok: boolean; detail: string }[];
+}
+
 export interface Provider {
   id: string;
   label: string;
@@ -86,7 +95,10 @@ export const api = {
   permissions: () => call<{ os: string; app: string; permissions: Permission[] }>("/api/permissions"),
   requestPermissions: () => call<{ os: string; app: string; permissions: Permission[] }>("/api/permissions/request", { method: "POST" }),
   openPermission: (id: string) => call<{ ok: boolean }>(`/api/permissions/open/${id}`, { method: "POST" }),
-  imessageStatus: (fresh = false) => call<{ configured: boolean; connected: boolean; detail: string; account: string }>(`/api/imessage/status?fresh=${fresh}`),
+  imessageStatus: (fresh = false) => call<IMessageStatus>(`/api/imessage/status?fresh=${fresh}`),
+  imessageInstall: () => call<Result>("/api/imessage/install", { method: "POST" }),
+  imessageDetect: () => call<Result>("/api/imessage/detect", { method: "POST" }),
+  imessageTest: () => call<Result>("/api/imessage/test", { method: "POST" }),
   disconnect: (provider: string) => call<{ ok: boolean }>(`/api/integrations/${provider}/disconnect`, { method: "POST" }),
 };
 

@@ -26,6 +26,10 @@ export function Wave({ status, level, width = 440, height = 44 }: Props) {
 
     const draw = (now: number) => {
       const s = state.current;
+      if (document.hidden) {
+        frame = requestAnimationFrame(draw);
+        return;
+      }
       if (now - last > 40) {
         last = now;
         const active = s.status === "speaking" || s.status === "listening" || s.status === "hearing";

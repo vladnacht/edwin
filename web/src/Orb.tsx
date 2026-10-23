@@ -8,6 +8,8 @@ interface Props {
 }
 
 const N = 2600;
+const N_IDLE = 1300; // half the points at rest: unnoticeable, halves the work
+const IDLE_FRAME_MS = 1000 / 24; // 24 fps at rest, 60 fps while listening, thinking or speaking
 const POINTS: [number, number, number][] = [];
 const GOLDEN = Math.PI * (3 - Math.sqrt(5));
 for (let i = 0; i < N; i++) {
@@ -37,14 +39,22 @@ export function Orb({ status, level, size = 520 }: Props) {
     cx.scale(dpr, dpr);
     const t0 = performance.now();
     let frame = 0;
+    let lastDraw = 0;
 
     const draw = (now: number) => {
-      const t = (now - t0) / 1000;
       const s = state.current;
       const listening = s.status === "listening" || s.status === "hearing";
       const thinking = s.status === "thinking" || s.status === "answering";
       const speaking = s.status === "speaking";
       const offline = s.status === "offline";
+      const active = listening || thinking || speaking;
+      if (document.hidden || (!active && now - lastDraw < IDLE_FRAME_MS)) {
+        frame = requestAnimationFrame(draw);
+        return;
+      }
+      lastDraw = now;
+      const t = (now - t0) / 1000;
+      const count = active ? N : N_IDLE;
       const target = speaking ? 0.35 + level.current * 0.9 : listening ? 0.18 + level.current * 0.6 : thinking ? 0.2 : offline ? 0.02 : 0.07;
       s.smooth += (target - s.smooth) * (speaking || listening ? 0.35 : 0.08);
       s.rot += thinking ? 0.05 : speaking ? 0.014 : 0.004;
@@ -115,7 +125,7 @@ export function Orb({ status, level, size = 520 }: Props) {
       const amp = 0.05 + s.smooth * 0.3;
       const speed = speaking ? 4 : 1.2;
       const cosr = Math.cos(s.rot), sinr = Math.sin(s.rot);
-      for (let i = 0; i < N; i++) {
+      for (let i = 0; i < count; i++) {
         const p = POINTS[i];
         const x = p[0] * cosr - p[2] * sinr, z = p[0] * sinr + p[2] * cosr, y = p[1];
         const d = 1 + amp * noise(x, y, z, t * speed);
@@ -125,7 +135,7 @@ export function Orb({ status, level, size = 520 }: Props) {
         const a = 0.25 + 0.75 * ((Z + 1) / 2);
         const alpha = dimf * (0.18 + a * 0.82 * (0.5 + 0.5 * d));
         cx.fillStyle = `rgba(${120 + Math.round(a * 60)},${190 + Math.round(a * 50)},255,${alpha.toFixed(3)})`;
-        const px = (1.3 + a * 1.4) * (size / 520);
+        const px = (active ? 1.3 + a * 1.4 : 1.7 + a * 1.6) * (size / 520);
         cx.fillRect(sx, sy, px, px);
       }
       frame = requestAnimationFrame(draw);
