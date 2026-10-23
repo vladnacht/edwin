@@ -61,6 +61,9 @@ class Settings:
     imessage_enabled: bool = False
     imessage_chat_id: int = 0  # the owner's « to myself » thread in Messages
     briefing_time: str = "08:00"  # weekday morning briefing by iMessage ("" to disable)
+    alerts_deploys: bool = True  # proactive iMessage alerts (jarvis/watch.py): failed GitHub workflow runs
+    alerts_mail: bool = True  # new unread important mail in the primary inbox
+    alerts_meetings: bool = True  # an event starting in ten minutes
     owner_handles: tuple[str, ...] = ()
     google_client_id: str = ""
     google_client_secret: str = ""
@@ -103,6 +106,9 @@ class Settings:
         self.imessage_enabled = (v.get("IMESSAGE_ENABLED") or "false").lower() == "true"
         self.imessage_chat_id = int(v.get("IMESSAGE_CHAT_ID") or 0)
         self.briefing_time = v.get("BRIEFING_TIME", "08:00").strip()
+        self.alerts_deploys = (v.get("ALERTS_DEPLOYS") or "true").lower() != "false"
+        self.alerts_mail = (v.get("ALERTS_MAIL") or "true").lower() != "false"
+        self.alerts_meetings = (v.get("ALERTS_MEETINGS") or "true").lower() != "false"
         self.owner_handles = tuple(h.strip() for h in v.get("OWNER_HANDLES", "").split(",") if h.strip())
         for provider in ("google", "github", "notion"):
             setattr(self, f"{provider}_client_id", v.get(f"{provider.upper()}_CLIENT_ID", ""))

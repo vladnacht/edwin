@@ -148,24 +148,22 @@ def tokens(provider: str) -> dict | None:
 
 
 async def access_token(provider: str) -> str:
-    """A valid access token, refreshed when Google's has expired."""
+    """A valid access token, refreshed when it has expired (Google's, and GitHub's 8-hour tokens alike)."""
     data = tokens(provider)
     if not data:
         raise NotConfigured(f"{PROVIDERS[provider]['label']} n'est pas connecté.")
-    if provider == "google" and data.get("expires_at", 0) < time.time() + 60 and data.get("refresh_token"):
+    if provider in ("google", "github") and data.get("expires_at", 0) < time.time() + 60 and data.get("refresh_token"):
         client_id, secret = credentials(provider)
         async with httpx.AsyncClient(timeout=20) as http:
-            r = await http.post(PROVIDERS["google"]["token"], data={
+            r = await http.post(PROVIDERS[provider]["token"], headers={"Accept": "application/json"}, data={
                 "client_id": client_id, "client_secret": secret, "refresh_token": data["refresh_token"],
                 "grant_type": "refresh_token"})
         fresh = r.json()
         if "access_token" in fresh:
-            data.update(fresh)
+            data.update(fresh)  # GitHub also rotates the refresh token: keep the new one
             data["expires_at"] = time.time() + float(fresh.get("expires_in", 3600))
-            row = _row(provider)
             _db.execute("UPDATE integrations SET tokens = ? WHERE provider = ?", (vault.encrypt(json.dumps(data)), provider))
             _db.commit()
-            del row
     return data["access_token"]
 
 
