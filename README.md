@@ -25,6 +25,16 @@ On a Mac you can also double-click `Edwin.command`, or have him start at login (
 | `uv run edwin stop` | Turn it off from any terminal (or say « Edwin, arrête-toi », or Ctrl-C) |
 | `uv run edwin voice` | Voice mode. Say his name in your request, or call him (« Edwin ? », « Hey Edwin », two claps), wait for « Monsieur ? », then ask. For 5 s after each reply you can continue without the name |
 
+## Tests
+```bash
+uv sync                  # once: installs the dev tools (pytest, ruff) with everything else
+uv run pytest            # unit tests, a second or so
+uv run ruff check .      # lint: classic rules + import order (uv run ruff check . --fix tidies imports)
+```
+The suite covers the logic that needs neither hardware nor network: the filters on what Whisper invents and the detection of his name (`hearing.py`), language guessing and sentence splitting (`tts.py`), the morning-briefing window (`scheduler.py`), key and Unicode handling for the Mac (`desktop.py`), the iMessage self-thread and his invisible signature (`channels/imessage.py`), the settings layers (`config.py`), the encrypted settings store (`vault.py`, `settings_store.py`) and the rate limits on live events (`web/events.py`). It runs on Linux as well as macOS: `tests/conftest.py` points the data folder to a temporary one, replaces `sounddevice` with a stub, and hands the tests a fake Quartz and an in-memory encryption key, so nothing touches your microphone, your Keychain or your `data/`.
+
+The same two commands run in GitHub Actions on every pull request and on `develop` (`.github/workflows/ci.yml`), together with a check that `web/dist` is exactly what `web/` builds: if you change the interface, run `cd web && npm run build` and commit the result.
+
 ## How it is wired
 - `jarvis/web/server.py`: FastAPI control plane — setup API, live events over WebSocket, worker lifecycle. `web/` is the React + Vite interface; `web/dist` is prebuilt and committed, so users never run npm (developers: `cd web && npm install && npm run build`).
 - `jarvis/config.py`: settings = environment > database (web setup) > `.env`. `settings_store.py` + `vault.py` hold the encrypted values.
