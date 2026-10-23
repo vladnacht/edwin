@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 import time
 import wave
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np

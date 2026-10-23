@@ -1,12 +1,11 @@
 """Google Calendar (with Meet) and Gmail tools, through the owner's OAuth connection."""
 
 import base64
-import json
 import re
 import uuid
 from datetime import datetime, timedelta
 from email.message import EmailMessage
-from typing import Annotated, Any
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -153,7 +152,7 @@ async def gmail_search(args):
         for m in ids.get("messages", []):
             msg = await _google("GET", f"{GMAIL}/messages/{m['id']}",
                                 params={"format": "metadata", "metadataHeaders": ["From", "Subject", "Date"]})
-            labels = [l for l in msg.get("labelIds", []) if not l.startswith("CATEGORY_")]
+            labels = [name for name in msg.get("labelIds", []) if not name.startswith("CATEGORY_")]
             lines.append(f"[{m['id']}] {_header(msg, 'Date')[:22]} · de {_header(msg, 'From')} · « {_header(msg, 'Subject')} » "
                          f"· {', '.join(labels)}\n    {msg.get('snippet', '')[:160]}")
     except RuntimeError as e:
@@ -191,7 +190,7 @@ async def gmail_labels(args):
         data = await _google("GET", f"{GMAIL}/labels")
     except RuntimeError as e:
         return _err(str(e))
-    names = sorted(l["name"] for l in data.get("labels", []) if l.get("type") == "user") + ["INBOX", "UNREAD", "STARRED", "IMPORTANT", "SPAM", "TRASH"]
+    names = sorted(label["name"] for label in data.get("labels", []) if label.get("type") == "user") + ["INBOX", "UNREAD", "STARRED", "IMPORTANT", "SPAM", "TRASH"]
     return _ok(", ".join(names))
 
 
@@ -202,7 +201,7 @@ async def gmail_labels(args):
        "required": ["message_id"]})
 async def gmail_modify(args):
     try:
-        labels = {l["name"].lower(): l["id"] for l in (await _google("GET", f"{GMAIL}/labels")).get("labels", [])}
+        labels = {label["name"].lower(): label["id"] for label in (await _google("GET", f"{GMAIL}/labels")).get("labels", [])}
         def ids(names):  # system labels are their own id (INBOX, UNREAD…); user labels map by name
             return [labels.get(n.lower(), n) for n in names or []]
         await _google("POST", f"{GMAIL}/messages/{args['message_id']}/modify",
@@ -275,9 +274,9 @@ async def gmail_send(args):
 async def _label_id(name: str) -> str:
     """Id of a user label, created if it does not exist."""
     labels = (await _google("GET", f"{GMAIL}/labels")).get("labels", [])
-    for l in labels:
-        if l["name"].lower() == name.lower():
-            return l["id"]
+    for label in labels:
+        if label["name"].lower() == name.lower():
+            return label["id"]
     created = await _google("POST", f"{GMAIL}/labels", json={"name": name, "labelListVisibility": "labelShow", "messageListVisibility": "show"})
     return created["id"]
 
@@ -286,7 +285,7 @@ async def _label_id(name: str) -> str:
 async def gmail_filters(args):
     try:
         data = await _google("GET", f"{GMAIL}/settings/filters")
-        labels = {l["id"]: l["name"] for l in (await _google("GET", f"{GMAIL}/labels")).get("labels", [])}
+        labels = {label["id"]: label["name"] for label in (await _google("GET", f"{GMAIL}/labels")).get("labels", [])}
     except RuntimeError as e:
         return _err(str(e) + (" (reconnectez Google dans Réglages → Connexions pour autoriser les filtres)" if "403" in str(e) else ""))
     lines = []

@@ -146,9 +146,9 @@ def hearing_info() -> dict:
 
 def whisper_status() -> dict:
     """ready: the model is on disk. downloading: a download is in progress."""
-    from huggingface_hub import snapshot_download
-
     from pathlib import Path
+
+    from huggingface_hub import snapshot_download
 
     def present(repo: str) -> bool:
         try:
