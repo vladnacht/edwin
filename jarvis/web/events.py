@@ -40,10 +40,10 @@ def fire(kind: str, **data) -> None:
 
 
 def level(value: float) -> None:
-    """Audio level 0–1, rate-limited to 20 per second."""
+    """Audio level 0–1, rate-limited to 12 per second (each one is an HTTP request)."""
     global _last_level
     now = time.monotonic()
-    if now - _last_level >= 0.05:
+    if now - _last_level >= 0.08:
         _last_level = now
         fire("level", value=round(min(max(value, 0.0), 1.0), 3))
 

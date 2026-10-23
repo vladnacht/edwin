@@ -54,11 +54,24 @@ async def chat() -> None:
 async def voice() -> None:
     from . import scheduler
     from .brain import Brain
+    from .channels import imessage
     from .voice import loop, tts
+
+    brain = Brain()
+    channel = imessage.IMessage(brain) if settings.imessage_enabled and imessage.available() and settings.imessage_chat_id else None
 
     async def remind(text: str) -> None:
         print(f"⏰ {text}")
+        if channel:
+            try:
+                await channel.message_owner(text)
+            except Exception as e:
+                logging.getLogger("jarvis").warning("reminder by iMessage failed: %s", e)
         await tts.say(text)
+
+    async def briefing() -> None:
+        if channel:
+            await imessage.morning_briefing(brain, channel)
 
     # `edwin stop`, the web page or Ctrl-C: shut down cleanly, once, even if several signals arrive.
     task = asyncio.current_task()
@@ -73,14 +86,16 @@ async def voice() -> None:
     for sig in (signal.SIGTERM, signal.SIGINT):
         asyncio.get_running_loop().add_signal_handler(sig, request_stop)
     PID_FILE.write_text(str(os.getpid()))
-    brain = Brain()
-    reminders = asyncio.create_task(scheduler.run(remind))
+    reminders = asyncio.create_task(scheduler.run(remind, briefing if channel else None))
+    messages = asyncio.create_task(channel.run()) if channel else None
     try:
         await loop.run(brain)
     except asyncio.CancelledError:
         print(f"{settings.assistant_name} s'éteint. À bientôt.")
     finally:
         reminders.cancel()
+        if messages:
+            messages.cancel()
         try:
             await asyncio.wait_for(asyncio.shield(brain.close()), 5)
         except (asyncio.CancelledError, Exception):

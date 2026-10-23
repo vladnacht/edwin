@@ -13,6 +13,15 @@ from . import settings_store
 from .paths import DATA, ROOT  # noqa: F401  (re-exported for older imports)
 
 
+def _local_timezone() -> str:
+    """The Mac's own time zone (IANA name), so the assistant tells the time where the owner actually is."""
+    try:
+        target = os.readlink("/etc/localtime")
+        return target.split("zoneinfo/", 1)[1]
+    except (OSError, IndexError):
+        return "UTC"
+
+
 def _layers() -> dict[str, str]:
     values = {k: v for k, v in dotenv_values(ROOT / ".env").items() if v is not None}
     values.update(settings_store.get_all())
@@ -39,16 +48,19 @@ class Settings:
     voice_energy: str = "lively"  # calm | balanced | lively
     hearing: str = "auto"  # auto | mlx | faster | elevenlabs
     whisper_model: str = "mlx-community/whisper-large-v3-turbo-q4"
+    whisper_quick_model: str = "mlx-community/whisper-base-mlx"  # cheap first pass on ambient speech
     faster_whisper_model: str = "turbo"
+    faster_whisper_quick_model: str = "base"
     clap_threshold: int = 9000
     openai_api_key: str = ""
     gemini_api_key: str = ""
     hf_token: str = ""
     owner_name: str = ""
     owner_title: str = ""
-    timezone: str = "Europe/Paris"
+    timezone: str = ""  # empty = the Mac's own zone
     imessage_enabled: bool = False
-    imessage_ssh_target: str = "jarvis@localhost"
+    imessage_chat_id: int = 0  # the owner's « to myself » thread in Messages
+    briefing_time: str = "08:00"  # weekday morning briefing by iMessage ("" to disable)
     owner_handles: tuple[str, ...] = ()
     google_client_id: str = ""
     google_client_secret: str = ""
@@ -78,16 +90,19 @@ class Settings:
         self.voice_energy = v.get("VOICE_ENERGY") or "lively"
         self.hearing = v.get("HEARING") or "auto"
         self.whisper_model = v.get("WHISPER_MODEL") or "mlx-community/whisper-large-v3-turbo-q4"
+        self.whisper_quick_model = v.get("WHISPER_QUICK_MODEL") or "mlx-community/whisper-base-mlx"
         self.faster_whisper_model = v.get("FASTER_WHISPER_MODEL") or "turbo"
+        self.faster_whisper_quick_model = v.get("FASTER_WHISPER_QUICK_MODEL") or "base"
         self.clap_threshold = int(v.get("CLAP_THRESHOLD") or 9000)
         self.openai_api_key = v.get("OPENAI_API_KEY", "")
         self.gemini_api_key = v.get("GEMINI_API_KEY", "")
         self.hf_token = v.get("HF_TOKEN", "")
         self.owner_name = v.get("OWNER_NAME", "")
         self.owner_title = v.get("OWNER_TITLE", "")
-        self.timezone = v.get("TIMEZONE") or "Europe/Paris"
+        self.timezone = v.get("TIMEZONE") or _local_timezone()
         self.imessage_enabled = (v.get("IMESSAGE_ENABLED") or "false").lower() == "true"
-        self.imessage_ssh_target = v.get("IMESSAGE_SSH_TARGET") or "jarvis@localhost"
+        self.imessage_chat_id = int(v.get("IMESSAGE_CHAT_ID") or 0)
+        self.briefing_time = v.get("BRIEFING_TIME", "08:00").strip()
         self.owner_handles = tuple(h.strip() for h in v.get("OWNER_HANDLES", "").split(",") if h.strip())
         for provider in ("google", "github", "notion"):
             setattr(self, f"{provider}_client_id", v.get(f"{provider.upper()}_CLIENT_ID", ""))

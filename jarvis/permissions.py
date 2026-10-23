@@ -15,6 +15,8 @@ SYSTEM = platform.system()  # Darwin | Windows | Linux
 # ------------------------------------------------------------------ macOS probes
 
 MAC_PANES = {
+    "fulldisk": "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
+    "messages": "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation",
     "screen": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
     "accessibility": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
     "automation": "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation",
@@ -42,6 +44,33 @@ def _mac_accessibility(request: bool) -> bool:
     return bool(functions["AXIsProcessTrustedWithOptions"](options))
 
 
+def _mac_full_disk() -> tuple[bool, str]:
+    """Reading the Messages database is the real test: macOS blocks it without Full Disk Access."""
+    import sqlite3
+    from pathlib import Path
+
+    db = Path.home() / "Library" / "Messages" / "chat.db"
+    if not db.exists():
+        return False, "Messages n'est pas configuré sur ce Mac"
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
+        con.execute("select count(*) from message").fetchone()
+        con.close()
+        return True, "base Messages lisible"
+    except Exception:
+        return False, "requis pour lire vos iMessages"
+
+
+def _mac_messages_automation(request: bool) -> tuple[bool, str]:
+    """Apple Events to Messages.app (sending). Only probed on request, since the probe itself shows the prompt."""
+    if not request:
+        return True, "demandé au premier envoi"
+    r = subprocess.run(["osascript", "-e", 'tell application "Messages" to return version'], capture_output=True, text=True, timeout=20)
+    if r.returncode == 0:
+        return True, "autorisé"
+    return False, "refusé (-1743)" if "-1743" in r.stderr else r.stderr.strip()[-120:] or "refusé"
+
+
 def _mac_automation() -> tuple[bool, str]:
     """Apple Events to System Events (menus, windows, later Messages). The first call shows the prompt."""
     r = subprocess.run(["osascript", "-e", 'tell application "System Events" to count processes'],
@@ -56,6 +85,8 @@ def _mac_automation() -> tuple[bool, str]:
 
 def _microphone() -> tuple[bool, str]:
     """Not a system query: we listen for a third of a second. A denied microphone yields exact digital silence."""
+    if QUICK:
+        return True, "vérifié au démarrage de l'assistant"
     try:
         import numpy as np
         import sounddevice as sd
@@ -96,6 +127,12 @@ def _status_mac(request: bool) -> list[dict]:
     ok, detail = _microphone()
     out.append(_entry("microphone", "Microphone", ok, detail,
                       "Réglages Système → Confidentialité et sécurité → Microphone : cochez l'application.", MAC_PANES["microphone"]))
+    ok, detail = _mac_full_disk()
+    out.append(_entry("fulldisk", "Accès complet au disque (iMessage)", ok, detail,
+                      "Réglages Système → Confidentialité et sécurité → Accès complet au disque : cochez l'application, puis relancez l'assistant.", MAC_PANES["fulldisk"]))
+    ok, detail = _mac_messages_automation(request)
+    out.append(_entry("messages", "Automation → Messages (iMessage)", ok, detail,
+                      "Acceptez l'invite « souhaite contrôler Messages », ou cochez Messages sous Automation.", MAC_PANES["messages"]))
     return out
 
 
@@ -130,6 +167,9 @@ def _status_linux(request: bool) -> list[dict]:
                       "le pilotage des applications natives n'est disponible que sur macOS pour l'instant ; le navigateur fonctionne",
                       "À venir dans une prochaine version."))
     return out
+
+
+QUICK = False  # skip the microphone probe (it records for 0.3 s and can stall while the assistant holds the mic)
 
 
 def status(request: bool = False) -> list[dict]:
@@ -185,7 +225,14 @@ def _top_ancestor() -> int:
 
 
 def main(argv: list[str]) -> None:
+    global QUICK
     request = "--request" in argv
+    QUICK = "--quick" in argv
+    if "--json" in argv:  # for the web server, which runs the probes in a subprocess to stay light
+        import json
+
+        print(json.dumps({"os": SYSTEM, "app": responsible_app(), "permissions": status(request=request)}))
+        return
     print(f"Système : {SYSTEM} — application à autoriser : {responsible_app()}\n")
     for p in status(request=request):
         print(f"{'✅' if p['ok'] else '❌'} {p['label']}: {p['detail']}")

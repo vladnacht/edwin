@@ -65,25 +65,26 @@ _mlx_paths: dict[str, str] = {}
 _faster_models: dict[str, object] = {}
 
 
-def _mlx(samples: np.ndarray, language: str | None) -> dict:
+def _mlx(samples: np.ndarray, language: str | None, quick: bool = False) -> dict:
     import mlx_whisper
     from huggingface_hub import snapshot_download
 
-    if settings.whisper_model not in _mlx_paths:
+    repo = settings.whisper_quick_model if quick else settings.whisper_model
+    if repo not in _mlx_paths:
         try:  # local copy when already downloaded, so a slow connection never delays a start
-            _mlx_paths[settings.whisper_model] = snapshot_download(settings.whisper_model, local_files_only=True)
+            _mlx_paths[repo] = snapshot_download(repo, local_files_only=True)
         except Exception:
-            _mlx_paths[settings.whisper_model] = settings.whisper_model
+            _mlx_paths[repo] = repo
     return mlx_whisper.transcribe(
-        samples.astype(np.float32) / 32768.0, path_or_hf_repo=_mlx_paths[settings.whisper_model],
+        samples.astype(np.float32) / 32768.0, path_or_hf_repo=_mlx_paths[repo],
         language=language, initial_prompt=_name_hint(), condition_on_previous_text=False, verbose=None,
     )
 
 
-def _faster(samples: np.ndarray, language: str | None) -> dict:
+def _faster(samples: np.ndarray, language: str | None, quick: bool = False) -> dict:
     from faster_whisper import WhisperModel
 
-    name = settings.faster_whisper_model
+    name = settings.faster_whisper_quick_model if quick else settings.faster_whisper_model
     if name not in _faster_models:
         _faster_models[name] = WhisperModel(name, device="auto", compute_type="int8")
     model: WhisperModel = _faster_models[name]  # type: ignore[assignment]
@@ -95,7 +96,7 @@ def _faster(samples: np.ndarray, language: str | None) -> dict:
     return {"text": " ".join(s["text"] for s in segs), "language": info.language, "segments": segs}
 
 
-def _elevenlabs(samples: np.ndarray, language: str | None) -> dict:
+def _elevenlabs(samples: np.ndarray, language: str | None, quick: bool = False) -> dict:
     from elevenlabs.client import ElevenLabs
 
     buf = io.BytesIO()
@@ -116,23 +117,34 @@ def _elevenlabs(samples: np.ndarray, language: str | None) -> dict:
 _BACKENDS = {"mlx": _mlx, "faster": _faster, "elevenlabs": _elevenlabs}
 
 
-def _transcribe(samples: np.ndarray, language: str | None = None) -> dict:
-    return _BACKENDS[backend()](samples, language)
+def _transcribe(samples: np.ndarray, language: str | None = None, quick: bool = False) -> dict:
+    return _BACKENDS[backend()](samples, language, quick)
+
+
+def has_quick_model() -> bool:
+    """A cheap model for the first pass on ambient speech; the cloud engine has none."""
+    return is_local()
 
 
 async def warm_up() -> None:
-    """Load the model (and download it the first time) before anyone speaks."""
+    """Load the models (and download them the first time) before anyone speaks."""
     log.info("hearing backend: %s", backend())
     if is_local():
         await transcribe(np.zeros(16000, dtype=np.int16))
+        await transcribe(np.zeros(16000, dtype=np.int16), quick=True)
 
 
-async def transcribe(samples: np.ndarray) -> tuple[str, str]:
-    """16 kHz int16 mono audio → (text, language). Language is auto-detected, French when unsure."""
+async def transcribe(samples: np.ndarray, quick: bool = False) -> tuple[str, str]:
+    """16 kHz int16 mono audio → (text, language). Language is auto-detected, French when unsure.
+
+    `quick` uses the small model: enough to notice the assistant's name in ambient speech at a
+    fraction of the cost; the full model is for what is actually addressed to him.
+    """
+    quick = quick and has_quick_model()
     async with _busy:
-        result = await asyncio.to_thread(_transcribe, samples)
+        result = await asyncio.to_thread(_transcribe, samples, None, quick)
         if result.get("language") not in LANGUAGES:  # short clips are often misdetected
-            result = await asyncio.to_thread(_transcribe, samples, LANGUAGES[0])
+            result = await asyncio.to_thread(_transcribe, samples, LANGUAGES[0], quick)
     text = " ".join(
         s["text"].strip() for s in result.get("segments", []) if s.get("no_speech_prob", 0) < 0.6
     ).strip()

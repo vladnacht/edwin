@@ -19,6 +19,7 @@ from claude_agent_sdk import (
 )
 
 from . import desktop, memory, tools
+from .identity import NAME_MEANINGS
 from .config import DATA, ROOT, settings
 
 log = logging.getLogger("jarvis.brain")
@@ -35,21 +36,6 @@ OnText = Callable[[str], Awaitable[None]]
 
 TITLES_EN = {"monsieur": "Sir", "madame": "Madam", "mademoiselle": "Miss"}
 
-TAGLINES = {
-    "EDWIN": "Engine for Digital Workflows, Integrations & Notifications",
-    "KAIROS": "Kernel for Automated Infrastructure, Routing & Operational Scheduling",
-}
-
-NAME_MEANINGS = {
-    "EDWIN": "Your name honours Edwin Jarvis, the Stark family's butler whose name inspired Tony Stark's JARVIS; "
-             "written E.D.W.I.N. it stands for Engine for Digital Workflows, Integrations & Notifications. "
-             "Say it as a word, never letter by letter.",
-    "KAIROS": "Your name is written K.A.I.R.O.S. — Kernel for Automated Infrastructure, Routing & Operational "
-              "Scheduling — and kairos is also the ancient Greek word for the opportune moment. Say it as a word, "
-              "never letter by letter.",
-    "ALFRED": "If asked, your name stands for « Assistant Loyal, Fiable, Rapide Et Discret ».",
-    "JARVIS": 'If asked, your name stands for "Just A Rather Very Intelligent System".',
-}
 
 
 class AuthFailed(Exception):
@@ -121,10 +107,26 @@ def specialists() -> dict[str, AgentDefinition]:
     }
 
 
+def connected_services() -> str:
+    from . import integrations
+
+    lines = []
+    for s in integrations.status():
+        if s["connected"]:
+            what = {"google": "Google Calendar, Google Meet and Gmail (calendar_* and gmail_* tools)",
+                    "github": "GitHub repositories, issues, pull requests, workflow runs and notifications (github_* tools)",
+                    "notion": "Notion"}[s["id"]]
+            lines.append(f"- {s['label']} ({s['account']}): {what}")
+    if settings.imessage_enabled and settings.imessage_chat_id:
+        lines.append("- iMessage: the owner's phone (message_owner)")
+    return "\n".join(lines) or "(none yet — the owner can connect Google, GitHub and Notion in Réglages → Connexions)"
+
+
 def system_prompt() -> str:
     owner = settings.owner_name or settings.owner_title or "your owner"
     title = settings.owner_title or settings.owner_name
     return (Path(__file__).parent / "prompts" / "system.md").read_text().format(
+        services=connected_services(),
         title=title or "Oui",
         name=settings.assistant_name,
         name_meaning=NAME_MEANINGS.get(settings.assistant_name.upper(), ""),

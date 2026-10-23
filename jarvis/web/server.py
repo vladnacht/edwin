@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .. import integrations, permissions, settings_store
-from ..brain import TAGLINES
+from ..identity import TAGLINES
 from ..config import settings
 from ..paths import ROOT, WEB_DIST
 from . import checks
@@ -27,9 +27,9 @@ EDITABLE = {
     "CLAUDE_API_KEY", "CLAUDE_AUTH", "JARVIS_MODEL", "JARVIS_MODEL_ENGINEER", "JARVIS_MODEL_STRATEGIST", "JARVIS_MODEL_NAVIGATOR",
     "JARVIS_EFFORT", "OPENAI_API_KEY", "GEMINI_API_KEY",
     "ELEVENLABS_API_KEY", "ELEVENLABS_VOICE_ID", "ELEVENLABS_VOICE_ID_FR", "ELEVENLABS_VOICE_ID_EN", "ELEVENLABS_MODEL",
-    "HEARING", "WHISPER_MODEL", "FASTER_WHISPER_MODEL", "HF_TOKEN",
+    "HEARING", "WHISPER_MODEL", "WHISPER_QUICK_MODEL", "FASTER_WHISPER_MODEL", "FASTER_WHISPER_QUICK_MODEL", "HF_TOKEN",
     "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET",
-    "NOTION_CLIENT_ID", "NOTION_CLIENT_SECRET", "VOICE_ENERGY", "IMESSAGE_ENABLED", "IMESSAGE_SSH_TARGET", "OWNER_HANDLES",
+    "NOTION_CLIENT_ID", "NOTION_CLIENT_SECRET", "VOICE_ENERGY", "IMESSAGE_ENABLED", "IMESSAGE_CHAT_ID", "BRIEFING_TIME", "OWNER_HANDLES",
 }
 PUBLIC = EDITABLE - settings_store.SECRET_KEYS
 
@@ -65,7 +65,22 @@ async def permission_status(request: bool = False) -> list[dict]:
     import time
     if not request and _permissions_cache and time.monotonic() - _permissions_cache[0] < 60:
         return _permissions_cache[1]
-    result = await asyncio.to_thread(permissions.status, request)
+    # In a subprocess: the probes pull in Quartz, sounddevice and numpy, which the server itself never needs.
+    import json
+    import subprocess
+    import sys
+
+    def probe() -> list[dict]:
+        args = [sys.executable, "-m", "jarvis.permissions", "--json", *(["--request"] if request else ["--quick"])]
+        r = subprocess.run(args, capture_output=True, text=True, timeout=60, cwd=ROOT)
+        return json.loads(r.stdout.strip().splitlines()[-1])["permissions"] if r.returncode == 0 and r.stdout.strip() else \
+            [{"id": "probe", "label": "Vérification", "ok": False, "detail": (r.stderr or "échec")[-160:]}]
+
+    try:
+        result = await asyncio.to_thread(probe)
+    except Exception as e:  # a stuck probe (busy microphone, system dialog) must not take the page down
+        log.warning("permission probe failed: %s", e)
+        return _permissions_cache[1] if _permissions_cache else []
     _permissions_cache = (time.monotonic(), result)
     return result
 
@@ -276,6 +291,21 @@ async def permissions_open(permission_id: str) -> dict:
 @app.get("/api/imessage/status")
 async def imessage_status(fresh: bool = False) -> dict:
     return await checks.imessage_status(fresh=fresh)
+
+
+@app.post("/api/imessage/install")
+async def imessage_install() -> dict:
+    return await checks.imessage_install()
+
+
+@app.post("/api/imessage/detect")
+async def imessage_detect() -> dict:
+    return await checks.imessage_detect()
+
+
+@app.post("/api/imessage/test")
+async def imessage_test() -> dict:
+    return await checks.imessage_test()
 
 
 @app.post("/api/integrations/{provider}/disconnect")

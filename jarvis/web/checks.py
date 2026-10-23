@@ -8,9 +8,6 @@ import subprocess
 import time
 import urllib.request
 
-from elevenlabs.client import AsyncElevenLabs
-from huggingface_hub import snapshot_download
-
 from ..config import settings
 from ..paths import DATA
 
@@ -82,6 +79,8 @@ async def claude_login() -> dict:
 
 
 async def elevenlabs() -> dict:
+    from elevenlabs.client import AsyncElevenLabs
+
     from ..voice import tts
 
     if not settings.elevenlabs_api_key:
@@ -104,6 +103,8 @@ async def elevenlabs() -> dict:
 
 
 async def list_voices(query: str = "") -> dict:
+    from elevenlabs.client import AsyncElevenLabs
+
     if not settings.elevenlabs_api_key:
         return _fail("Aucune clé ElevenLabs enregistrée.")
     client = AsyncElevenLabs(api_key=settings.elevenlabs_api_key)
@@ -124,36 +125,57 @@ async def list_voices(query: str = "") -> dict:
 
 
 def hearing_info() -> dict:
-    from ..voice import hearing
+    """Which hearing engine this machine would use — decided without loading any model."""
+    import importlib.util
+    import platform
 
-    try:
-        name = hearing.backend()
-    except RuntimeError as e:
-        return {"backend": "none", "detail": str(e)}
+    pref = settings.hearing
+    if pref == "auto":
+        if platform.system() == "Darwin" and platform.machine() == "arm64" and importlib.util.find_spec("mlx_whisper"):
+            pref = "mlx"
+        elif importlib.util.find_spec("faster_whisper"):
+            pref = "faster"
+        elif settings.elevenlabs_api_key:
+            pref = "elevenlabs"
+        else:
+            return {"backend": "none", "detail": "Aucun moteur d'écoute : installez mlx-whisper (Apple Silicon) ou faster-whisper, ou renseignez une clé ElevenLabs."}
     labels = {"mlx": "Whisper local (Apple Silicon)", "faster": "Whisper local (processeur / carte graphique)",
               "elevenlabs": "ElevenLabs Scribe (cloud)"}
-    return {"backend": name, "detail": labels.get(name, name), "local": hearing.is_local()}
+    return {"backend": pref, "detail": labels.get(pref, pref), "local": pref in ("mlx", "faster")}
 
 
 def whisper_status() -> dict:
     """ready: the model is on disk. downloading: a download is in progress."""
-    try:
-        path = snapshot_download(settings.whisper_model, local_files_only=True)
-        ready = any(p.suffix in (".npz", ".safetensors") for p in __import__("pathlib").Path(path).iterdir())
-    except Exception:
-        ready = False
-    return {"model": settings.whisper_model, "ready": ready, "downloading": _download_task is not None and not _download_task.done()}
+    from huggingface_hub import snapshot_download
+
+    from pathlib import Path
+
+    def present(repo: str) -> bool:
+        try:
+            path = snapshot_download(repo, local_files_only=True)
+            return any(p.suffix in (".npz", ".safetensors") for p in Path(path).iterdir())
+        except Exception:
+            return False
+
+    return {"model": settings.whisper_model, "quick_model": settings.whisper_quick_model,
+            "ready": present(settings.whisper_model) and present(settings.whisper_quick_model),
+            "downloading": _download_task is not None and not _download_task.done()}
 
 
 _download_task: asyncio.Task | None = None
 
 
 async def whisper_download() -> dict:
+    from huggingface_hub import snapshot_download
+
     global _download_task
     if whisper_status()["ready"]:
         return _ok("Déjà téléchargé.")
     if _download_task is None or _download_task.done():
-        _download_task = asyncio.create_task(asyncio.to_thread(snapshot_download, settings.whisper_model))
+        def fetch_both() -> None:
+            snapshot_download(settings.whisper_model)
+            snapshot_download(settings.whisper_quick_model)
+        _download_task = asyncio.create_task(asyncio.to_thread(fetch_both))
     return _ok("Téléchargement lancé.")
 
 
@@ -207,32 +229,80 @@ _imessage_cache: tuple[float, dict] | None = None
 
 
 async def imessage_status(fresh: bool = False) -> dict:
-    """Can this machine reach the Messages account of the assistant (ssh to the `jarvis` user, imsg installed)?"""
+    """iMessage through the owner's own Messages account: tool installed, database readable, self-thread detected."""
     global _imessage_cache
     if not fresh and _imessage_cache and time.monotonic() - _imessage_cache[0] < 60:
         return _imessage_cache[1]
-    target = settings.imessage_ssh_target
+    from ..channels import imessage
+    from ..permissions import _mac_full_disk
+
+    installed = imessage.available()
+    disk_ok, disk_detail = await asyncio.to_thread(_mac_full_disk) if shutil.which("osascript") else (False, "macOS uniquement")
     handles = ", ".join(settings.owner_handles)
-    if not target:
-        result = {"configured": False, "connected": False, "detail": "Cible SSH non renseignée.", "account": ""}
-    else:
-        def probe() -> tuple[int, str]:
-            r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=4", target, "imsg --version"],
-                               capture_output=True, text=True, timeout=12)
-            return r.returncode, (r.stdout or r.stderr).strip()
-        try:
-            code, out = await asyncio.to_thread(probe)
-        except Exception as e:
-            code, out = 1, str(e)
-        if code == 0:
-            result = {"configured": True, "connected": bool(handles), "account": handles,
-                      "detail": f"imsg {out.splitlines()[0] if out else ''} via {target}" + ("" if handles else " — ajoutez votre numéro")}
-        else:
-            hint = "SSH refusé : clé non installée ou Connexion à distance désactivée" if "denied" in out.lower() or "refused" in out.lower() \
-                else "imsg introuvable sur le compte de l'assistant" if "not found" in out.lower() else out[-160:]
-            result = {"configured": True, "connected": False, "account": "", "detail": hint or "Injoignable"}
+    chat = settings.imessage_chat_id
+    steps = [
+        {"id": "tool", "label": "Outil imsg", "ok": installed, "detail": "installé" if installed else "brew install steipete/tap/imsg"},
+        {"id": "disk", "label": "Accès complet au disque", "ok": disk_ok, "detail": disk_detail},
+        {"id": "chat", "label": "Votre fil « à moi-même »", "ok": bool(chat), "detail": f"fil n° {chat} ({handles})" if chat else
+         ("renseignez votre numéro ou e-mail, puis « Détecter »" if not handles else "non détecté : envoyez-vous un message, puis « Détecter »")},
+    ]
+    connected = installed and disk_ok and bool(chat) and settings.imessage_enabled
+    result = {"configured": installed and disk_ok, "connected": connected, "account": handles if connected else "",
+              "detail": "prêt" if connected else next((f"{s['label']} : {s['detail']}" for s in steps if not s["ok"]), "activez le canal"),
+              "steps": steps, "installing": _imsg_install is not None and not _imsg_install.done()}
     _imessage_cache = (time.monotonic(), result)
     return result
+
+
+_imsg_install: asyncio.Task | None = None
+
+
+async def imessage_install() -> dict:
+    """Install the imsg tool with Homebrew, in the background."""
+    global _imsg_install
+    from ..channels import imessage
+
+    if imessage.available():
+        return _ok("Déjà installé.")
+    if not shutil.which("brew"):
+        return _fail("Homebrew est nécessaire : https://brew.sh")
+    if _imsg_install is None or _imsg_install.done():
+        _imsg_install = asyncio.create_task(asyncio.to_thread(
+            subprocess.run, ["brew", "install", "steipete/tap/imsg"], capture_output=True, text=True, timeout=900))
+    return _ok("Installation lancée (une à deux minutes).")
+
+
+async def imessage_detect() -> dict:
+    """Find the owner's « to myself » thread from their handles and remember its id."""
+    from .. import settings_store
+    from ..channels import imessage
+
+    if not settings.owner_handles:
+        return _fail("Renseignez d'abord votre numéro ou votre adresse Apple ID.")
+    try:
+        chat = await asyncio.to_thread(imessage.find_self_chat, settings.owner_handles)
+    except Exception as e:
+        return _fail(e)
+    if not chat:
+        return _fail("Aucun fil trouvé avec cet identifiant : envoyez-vous un message depuis l'iPhone, puis réessayez.")
+    settings_store.set_many({"IMESSAGE_CHAT_ID": str(chat["id"]), "IMESSAGE_ENABLED": "true"})
+    settings.reload()
+    global _imessage_cache
+    _imessage_cache = None
+    return _ok(f"Fil n° {chat['id']} ({chat.get('service', 'iMessage')}) : {', '.join(chat.get('participants') or [])}")
+
+
+async def imessage_test() -> dict:
+    from ..channels import imessage
+
+    if not settings.imessage_chat_id:
+        return _fail("Détectez d'abord votre fil.")
+    try:
+        await imessage.send(f"Bonjour {settings.owner_title or ''}, ici {settings.assistant_name}. La liaison iMessage fonctionne.".replace("  ", " "),
+                            settings.imessage_chat_id)
+    except Exception as e:
+        return _fail(e)
+    return _ok("Message envoyé : regardez votre iPhone (si macOS demande l'autorisation « Messages », acceptez puis réessayez).")
 
 
 CHECKS = {

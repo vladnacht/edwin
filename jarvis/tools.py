@@ -146,7 +146,9 @@ async def stop_assistant(args):
     return _ok("You will turn off right after this reply. Say a brief goodbye.")
 
 
-ALL_TOOLS = [stop_assistant, remember, forget, set_reminder, list_reminders, cancel_reminder, message_owner,
+from . import tools_github, tools_google  # noqa: E402  (they only need the SDK and integrations)
+
+ALL_TOOLS = [*tools_google.TOOLS, *tools_github.TOOLS, stop_assistant, remember, forget, set_reminder, list_reminders, cancel_reminder, message_owner,
              open_app, open_url, list_shortcuts, run_shortcut]
 server = create_sdk_mcp_server(SERVER_NAME, tools=ALL_TOOLS)
 tool_names = [f"mcp__{SERVER_NAME}__{t.name}" for t in ALL_TOOLS]

@@ -40,22 +40,38 @@ def _looks_like_speech(text: str, language: str) -> bool:
 
 
 class LiveTranscript:
-    """Transcribes an utterance while it is spoken, so the text is ready when the speaker stops."""
+    """Transcribes an utterance while it is spoken, so the text is ready when the speaker stops.
 
-    def __init__(self) -> None:
+    Ambient speech is read with the small model (cheap, cool); the moment the assistant's name
+    shows up — or when he is expected to be addressed — the full model takes over.
+    """
+
+    def __init__(self, expect_address: bool = False) -> None:
         self._task: asyncio.Task | None = None
         self._covered = 0  # samples of speech already transcribed
+        self._last_pass = 0.0
+        self._quick = hearing.has_quick_model() and not expect_address
         self.text, self.language = "", "fr"
 
     def update(self, audio: np.ndarray, voiced_until: int) -> None:
         if not hearing.is_local():  # a cloud engine is transcribed once, at the end
             return
-        if voiced_until > self._covered and (self._task is None or self._task.done()):
+        # Ambient speech is re-read at most once a second and only after half a second of new speech:
+        # enough to catch the name early, cheap enough to stay cool. Once addressed, every 0.16 s.
+        now = asyncio.get_running_loop().time()
+        interval, fresh = (1.0, 8000) if self._quick else (0.16, 1)
+        if (voiced_until - self._covered >= fresh and now - self._last_pass >= interval
+                and (self._task is None or self._task.done())):
+            self._last_pass = now
             self._task = asyncio.create_task(self._run(audio, voiced_until))
 
     async def _run(self, audio: np.ndarray, voiced_until: int) -> None:
-        self.text, self.language = await hearing.transcribe(audio)
+        self.text, self.language = await hearing.transcribe(audio, quick=self._quick)
         self._covered = voiced_until
+        if self._quick and hearing.addresses_me(self.text):
+            # The small model thinks it heard the name: one full pass confirms before the expensive mode starts.
+            self.text, self.language = await hearing.transcribe(audio)
+            self._quick = not hearing.addresses_me(self.text)
         if _looks_like_speech(self.text, self.language):
             _show_live(self.text)
             events.text("hearing", self.text)
@@ -63,15 +79,17 @@ class LiveTranscript:
     async def final(self, audio: np.ndarray, voiced_until: int) -> tuple[str, str]:
         if self._task:
             await self._task
-        if self._covered < voiced_until:  # speech went on after the last live pass
+        if self._quick and not hearing.addresses_me(self.text):
+            pass  # nobody called him: the cheap reading is all that is needed
+        elif self._quick or self._covered < voiced_until:  # name heard, or speech went on after the last pass
             self.text, self.language = await hearing.transcribe(audio)
         print("\r\033[2K", end="", flush=True)
         return self.text, self.language
 
 
-async def _listen(mic: Mic, start_timeout: float, claps: bool = False) -> tuple[str, str] | str | None:
+async def _listen(mic: Mic, start_timeout: float, claps: bool = False, expect_address: bool = False) -> tuple[str, str] | str | None:
     """Record one utterance, transcribing it live; return (text, language), or CLAP after two claps."""
-    live = LiveTranscript()
+    live = LiveTranscript(expect_address)
     voiced_until = 0
 
     def on_progress(audio: np.ndarray, until: int) -> None:
@@ -145,7 +163,7 @@ async def run(brain: Brain) -> None:
             remaining = follow_up_until - loop.time()
             in_follow_up = remaining > 0
             events.fire("listening" if in_follow_up else "idle")
-            heard = await _listen(mic, start_timeout=remaining if in_follow_up else float("inf"), claps=True)
+            heard = await _listen(mic, start_timeout=remaining if in_follow_up else float("inf"), claps=True, expect_address=in_follow_up)
             heard_at = loop.time()
             if heard is None:  # the follow-up window closed quietly
                 continue
@@ -163,7 +181,7 @@ async def run(brain: Brain) -> None:
                     await tts.answer_call(language)
                     mic.drain()
                     events.fire("listening")
-                    heard = await _listen(mic, start_timeout=CALL_WAIT)
+                    heard = await _listen(mic, start_timeout=CALL_WAIT, expect_address=True)
                     if not heard or not heard[0]:
                         continue
                     text, language = heard

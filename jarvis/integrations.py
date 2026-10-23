@@ -25,7 +25,8 @@ PROVIDERS: dict[str, dict] = {
         "auth": "https://accounts.google.com/o/oauth2/v2/auth",
         "token": "https://oauth2.googleapis.com/token",
         "scopes": ["openid", "email", "profile",
-                   "https://www.googleapis.com/auth/gmail.modify", "https://www.googleapis.com/auth/calendar"],
+                   "https://www.googleapis.com/auth/gmail.modify", "https://www.googleapis.com/auth/gmail.settings.basic",
+                   "https://www.googleapis.com/auth/calendar"],
         "extra": {"access_type": "offline", "prompt": "consent"},
     },
     "github": {
@@ -70,7 +71,9 @@ def credentials(provider: str) -> tuple[str, str]:
 
 
 def redirect_uri(provider: str) -> str:
-    return f"http://127.0.0.1:{settings.port}/oauth/{provider}/callback"
+    # Notion refuses redirect URIs with an IP address; `localhost` reaches the same server.
+    host = "localhost" if provider == "notion" else "127.0.0.1"
+    return f"http://{host}:{settings.port}/oauth/{provider}/callback"
 
 
 def start_url(provider: str) -> str:

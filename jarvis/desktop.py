@@ -27,7 +27,7 @@ except Exception:  # not macOS, or the framework is missing
     Quartz = None
     AVAILABLE = False
 
-_state = {"scale": 1.0}  # screen points per image pixel of the last screenshot
+_state = {"scale": 1.0, "source": None}  # scale: screen points per image pixel of the last screenshot
 
 KEYCODES = {
     "return": 36, "enter": 76, "tab": 48, "space": 49, "backspace": 51, "delete": 117, "escape": 53, "esc": 53,
@@ -60,12 +60,22 @@ def _screen_points() -> tuple[int, int]:
     return Quartz.CGDisplayPixelsWide(display), Quartz.CGDisplayPixelsHigh(display)
 
 
+def _source():
+    # Events created without a source are dropped on macOS 27: menu shortcuts still work, but keystrokes
+    # never reach the text view and clicks are ignored. A HID-system-state source makes them real input.
+    if _state["source"] is None:
+        _state["source"] = Quartz.CGEventSourceCreate(Quartz.kCGEventSourceStateHIDSystemState)
+    return _state["source"]
+
+
 def _post(event) -> None:
-    Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
+    # The session tap: events posted at the HID tap are silently dropped for a process trusted
+    # through its parent application (verified on macOS 27), the session tap delivers them.
+    Quartz.CGEventPost(Quartz.kCGSessionEventTap, event)
 
 
 def _mouse(kind, x: float, y: float, button=None, clicks: int = 1) -> None:
-    event = Quartz.CGEventCreateMouseEvent(None, kind, (x, y), button or Quartz.kCGMouseButtonLeft)
+    event = Quartz.CGEventCreateMouseEvent(_source(), kind, (x, y), button or Quartz.kCGMouseButtonLeft)
     Quartz.CGEventSetIntegerValueField(event, Quartz.kCGMouseEventClickState, clicks)
     _post(event)
 
@@ -99,19 +109,31 @@ def _press(combo: str) -> None:
         raise ValueError(f"Touche inconnue dans « {combo} ». Exemples : enter, cmd+v, shift+tab, cmd+shift+4.")
     code = KEYCODES[keys[0]]
     for is_down in (True, False):
-        event = Quartz.CGEventCreateKeyboardEvent(None, code, is_down)
+        event = Quartz.CGEventCreateKeyboardEvent(_source(), code, is_down)
         Quartz.CGEventSetFlags(event, _flags(mods))
         _post(event)
         time.sleep(0.03)
 
 
+def _utf16_chunks(text: str, limit: int = 16):
+    """Pieces of at most `limit` UTF-16 units (what one keyboard event carries reliably)."""
+    chunk = ""
+    for ch in text:
+        if len((chunk + ch).encode("utf-16-le")) // 2 > limit:
+            yield chunk
+            chunk = ""
+        chunk += ch
+    if chunk:
+        yield chunk
+
+
 def _type(text: str) -> None:
-    """Type any Unicode text (accents included) without touching the clipboard."""
-    for i in range(0, len(text), 16):
-        chunk = text[i:i + 16]
+    """Type any Unicode text (accents, emoji) without touching the clipboard."""
+    for chunk in _utf16_chunks(text):
+        units = len(chunk.encode("utf-16-le")) // 2
         for is_down in (True, False):
-            event = Quartz.CGEventCreateKeyboardEvent(None, 0, is_down)
-            Quartz.CGEventKeyboardSetUnicodeString(event, len(chunk), chunk)
+            event = Quartz.CGEventCreateKeyboardEvent(_source(), 0, is_down)
+            Quartz.CGEventKeyboardSetUnicodeString(event, units, chunk)
             _post(event)
         time.sleep(0.02)
 
@@ -194,7 +216,7 @@ async def scroll(args):
 
     def do() -> None:
         _mouse(Quartz.kCGEventMouseMoved, x, y)
-        event = Quartz.CGEventCreateScrollWheelEvent(None, Quartz.kCGScrollEventUnitLine, 1, -int(args["lines"]))
+        event = Quartz.CGEventCreateScrollWheelEvent(_source(), Quartz.kCGScrollEventUnitLine, 1, -int(args["lines"]))
         _post(event)
 
     await asyncio.to_thread(do)

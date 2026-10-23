@@ -2,7 +2,7 @@
 
 **Engine for Digital Workflows, Integrations & Notifications**: a personal bilingual (French / English) assistant in the spirit of Tony Stark's JARVIS — named after Edwin Jarvis, the Stark family's butler.
 - **At your Mac:** say his name in a sentence (« Edwin, quelle heure est-il ? »), greet him (« Bonjour Edwin »), or clap twice — he answers « Monsieur ? » and listens.
-- **From your iPhone (phase 3):** over iMessage.
+- **From your iPhone:** over iMessage, in your own « to myself » thread (text and voice memos), plus a weekday morning briefing.
 
 Claude is the brain (a fast model for the conversation, which delegates development to an *ingénieur* on Opus and dense work to a *stratège* on Fable), ElevenLabs the voice (one bilingual voice: a French speaker fluent in English, so the timbre never changes), and Whisper the ears (local on Apple Silicon or any CPU/GPU; ElevenLabs Scribe in the cloud as a fallback).
 
@@ -45,11 +45,21 @@ On a Mac you can also double-click `Edwin.command`. The first visit opens the **
 - **Mac applications**: `jarvis/desktop.py` gives the `ordinateur` specialist a screenshot, clicks, typing, shortcuts, scrolling and drag (Quartz events). macOS asks once for **Screen Recording** and **Accessibility** for the app that launches the assistant.
 - Both run on `JARVIS_MODEL_NAVIGATOR` (Sonnet by default: reliable vision and judgement).
 
+## iMessage
+No new Apple ID: the assistant uses the Messages account already signed in on this Mac and only reads your « to myself » thread. Settings → Connexions → iMessage walks through it: install `imsg` (Homebrew), grant **Full Disk Access** to the app that launches the assistant, enter your own number or Apple ID e-mail, « Détecter » finds the thread, « Envoyer un message test » checks sending (macOS asks once to let the app control Messages). His messages carry an invisible mark so he never answers himself. Voice memos are transcribed locally and answered with text plus an audio reply; `message_owner`, reminders and the morning briefing (`BRIEFING_TIME`, weekdays) use the same thread. Code: `jarvis/channels/imessage.py`.
+
 ## Connections (Google, GitHub, Notion, iMessage) and system permissions
 All in the settings page (⚙ Réglages → tab **Connexions**; the HUD's « Connecter » buttons act directly). The **Permissions** card detects the OS (macOS / Windows / Linux), checks each permission for real (screen, accessibility, automation, microphone on macOS; microphone and notes about Wayland on Linux), triggers the system prompts and opens the right settings pane; `uv run edwin permissions [--request]` does the same from a terminal. The **publisher** registers each OAuth application once (client id + secret, saved encrypted); the page shows where and the redirect URI to declare (`http://127.0.0.1:8787/oauth/<provider>/callback`). Every **user** then just clicks « Connecter », approves in the browser and lands back on the page; tokens are stored encrypted and Google's are refreshed automatically (`jarvis/integrations.py`).
 
 ## Rules of address
 Edwin always uses « vous » and calls you by `OWNER_TITLE` (« Monsieur »), including in his instant phrases (« Un instant, Monsieur. »). Change the title in `.env`; the phrases are regenerated at the next start.
+
+## Resources and performance
+Measured on an Apple Silicon MacBook: at rest the assistant process uses ~0.3 % CPU; while people talk in the room without addressing it, ~5 %. Three choices keep it cool enough for an 8 GB machine with a modest CPU:
+- **Two-stage hearing**: a small Whisper model (`WHISPER_QUICK_MODEL`, ~150 MB) reads ambient speech about once a second just to notice the name; the full model only works on what is addressed to the assistant (and confirms a wake-up before taking over).
+- **The web server stays light**: it never loads the speech or voice stacks; the assistant runs as a separate worker you can stop from the page.
+- **The globe** renders at 24 fps with half its points at rest, 60 fps only while listening, thinking or speaking, and not at all when the tab is hidden.
+Memory: ~1.1 GB for the worker (both Whisper models), ~280 MB for the Playwright browser bridge, ~150 MB for the server. For a weaker machine, choose `whisper-small` in the Oreilles step, or the cloud engine (ElevenLabs Scribe) which needs no local model at all.
 
 ## Tuning
 - Conversation feel: `FOLLOW_UP_WINDOW`, `ACK_DELAY` (filler only when Claude is slow) and the 0.6 s end-of-sentence silence live at the top of `jarvis/voice/loop.py` and `recorder.py`.
