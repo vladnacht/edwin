@@ -110,9 +110,23 @@ export function ConnectionsPanel({ notice }: { notice?: Notice | null }) {
   );
 }
 
+const ALERTS = [
+  { key: "ALERTS_DEPLOYS", label: "Déploiements", detail: "Une exécution GitHub Actions (déploiement, CI) qui vient d'échouer, avec le lien." },
+  { key: "ALERTS_MAIL", label: "Mails importants", detail: "Un nouveau mail non lu marqué important dans la boîte principale (expéditeur et objet)." },
+  { key: "ALERTS_MEETINGS", label: "Réunions", detail: "Dix minutes avant un événement de l'agenda, avec le lien Meet. Seule alerte envoyée entre 23 h et 7 h." },
+] as const;
+
 function IMessage({ setup }: { setup: SetupData }) {
   const [handles, setHandles] = useState(setup.values.OWNER_HANDLES || "");
   const [briefing, setBriefing] = useState(setup.values.BRIEFING_TIME ?? "08:00");
+  const [alerts, setAlerts] = useState<Record<string, boolean>>(
+    Object.fromEntries(ALERTS.map((a) => [a.key, (setup.values[a.key] ?? "true") !== "false"])),
+  );
+  const toggleAlert = async (key: string) => {
+    const on = !alerts[key];
+    setAlerts((a) => ({ ...a, [key]: on }));
+    await api.save({ [key]: on ? "true" : "false" });
+  };
   const [status, setStatus] = useState<IMessageStatus | null>(null);
   const [result, setResult] = useState<Result | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -161,6 +175,21 @@ function IMessage({ setup }: { setup: SetupData }) {
       <input type="text" value={handles} onChange={(e) => setHandles(e.target.value)} placeholder="+33612345678, vous@icloud.com" />
       <label>Point du matin par iMessage, jours ouvrables (vide = désactivé)</label>
       <input type="text" value={briefing} onChange={(e) => setBriefing(e.target.value)} placeholder="08:00" style={{ width: 120 }} />
+      <label>Alertes de sa propre initiative (vérifiées toutes les trois minutes)</label>
+      <div className="checks">
+        {ALERTS.map((a) => (
+          <div key={a.key} className="check" style={{ alignItems: "center" }}>
+            <span>
+              {a.label}
+              <div className="hint" style={{ marginTop: 2 }}>{a.detail}</div>
+            </span>
+            <button type="button" role="switch" aria-checked={alerts[a.key]} aria-label={a.label}
+                    className={`switch ${alerts[a.key] ? "on" : ""}`} onClick={() => toggleAlert(a.key)}>
+              <span className="knob" />
+            </button>
+          </div>
+        ))}
+      </div>
       <div className="row" style={{ marginTop: 12 }}>
         <button className="btn primary" disabled={!!busy} onClick={() => run("detect", api.imessageDetect, true)}>{busy === "detect" ? "Recherche…" : "Enregistrer et détecter le fil"}</button>
         <button className="btn" disabled={!!busy || !status?.steps?.every((s) => s.ok)} onClick={() => run("test", api.imessageTest)}>{busy === "test" ? "Envoi…" : "Envoyer un message test"}</button>
