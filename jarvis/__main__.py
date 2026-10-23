@@ -1,4 +1,4 @@
-"""Entry point: `edwin` (web app) | `edwin voice | chat | check | permissions | stop`."""
+"""Entry point: `edwin` (web app) | `edwin voice | chat | check | permissions | install | uninstall | stop`."""
 
 import asyncio
 import logging
@@ -112,8 +112,8 @@ def stop() -> None:
         print(f"{settings.assistant_name} n'est pas en marche.")
 
 
-def serve() -> None:
-    """Start the web app (setup wizard + globe) and open it in the browser."""
+def serve(open_browser: bool = True) -> None:
+    """Start the web app (setup wizard + globe) and, unless --no-browser (launchd), open it in the browser."""
     import threading
     import webbrowser
 
@@ -123,15 +123,38 @@ def serve() -> None:
 
     url = f"http://127.0.0.1:{settings.port}"
     print(f"{settings.assistant_name} — interface : {url}")
-    threading.Timer(1.5, lambda: webbrowser.open(url)).start()
+    if open_browser:
+        threading.Timer(1.5, lambda: webbrowser.open(url)).start()
     uvicorn.run(app, host="127.0.0.1", port=settings.port, log_level="warning")
+
+
+def install() -> None:
+    """Start at login: write and load the LaunchAgent (macOS)."""
+    from . import autostart
+
+    busy = autostart.port_in_use(settings.port)
+    try:
+        print(autostart.install())
+    except RuntimeError as e:
+        sys.exit(str(e))
+    if busy:
+        print(f"Un serveur tourne déjà sur le port {settings.port} : launchd prendra le relais dès qu'il s'arrêtera.")
+    print(f"Interface : http://127.0.0.1:{settings.port} — journaux : data/logs/launchd.err.log — définition : {autostart.PLIST}")
+    print("Lancé par launchd, l'assistant est le binaire Python lui-même aux yeux de macOS : vérifiez la carte Permissions "
+          "(Réglages → Connexions) et réaccordez-lui l'écran, l'accessibilité, le micro ou le disque si besoin.")
+
+
+def uninstall() -> None:
+    from . import autostart
+
+    print(autostart.uninstall())
 
 
 def main() -> None:
     _setup_logging()
     command = sys.argv[1] if len(sys.argv) > 1 else "serve"
     if command == "serve":
-        serve()
+        serve(open_browser="--no-browser" not in sys.argv[2:])
     elif command == "check":
         from .check import main as check
         asyncio.run(check())
@@ -144,11 +167,15 @@ def main() -> None:
             pass
     elif command == "stop":
         stop()
+    elif command == "install":
+        install()
+    elif command == "uninstall":
+        uninstall()
     elif command == "permissions":
         from .permissions import main as permissions
         permissions(sys.argv[2:])
     else:
-        sys.exit(f"Commande inconnue {command!r}. Utilisez : serve | voice | chat | check | permissions | stop")
+        sys.exit(f"Commande inconnue {command!r}. Utilisez : serve [--no-browser] | voice | chat | check | permissions | install | uninstall | stop")
 
 
 if __name__ == "__main__":

@@ -3,6 +3,9 @@ from the right process, and each one knows which settings pane to open.
 
 On macOS, permissions belong to the application that launches the assistant (Claude's terminal
 panel → « Claude », the Terminal app → « Terminal »), so the probes must run from that process tree.
+Started by launchd (`edwin install`), there is no application above the assistant: macOS then
+attributes the permissions to the Python binary itself, and what was granted to Terminal or Claude
+does not carry over (see responsible_app / responsible_binary).
 """
 
 import os
@@ -193,10 +196,36 @@ def open_pane(permission_id: str) -> bool:
     return True
 
 
+def launched_by_launchd() -> bool:
+    """launchd started the assistant (the LaunchAgent of `edwin install`): no application sits above it."""
+    if os.environ.get("EDWIN_LAUNCHD") == "1":
+        return True
+    if SYSTEM != "Darwin":
+        return False
+    try:
+        top = subprocess.run(["ps", "-o", "comm=", "-p", str(_top_ancestor())], capture_output=True, text=True).stdout
+        return "python" in top.lower()
+    except Exception:
+        return False
+
+
+def responsible_binary() -> str:
+    """The executable macOS lists when launchd runs the assistant: the uv environment's real Python."""
+    return os.path.realpath(sys.executable)
+
+
+def reveal_binary() -> None:
+    """Show that executable in the Finder, to drop it on a permission list (Full Disk Access has no prompt)."""
+    if SYSTEM == "Darwin":
+        subprocess.Popen(["open", "-R", responsible_binary()])
+
+
 def responsible_app() -> str:
     """Best guess of the application the OS will list in its settings for these permissions."""
     if SYSTEM != "Darwin":
         return {"Windows": "Python / le Terminal", "Linux": "la session utilisateur"}.get(SYSTEM, "l'application")
+    if launched_by_launchd():
+        return "Python (launchd)"
     try:
         parent = subprocess.run(["ps", "-o", "comm=", "-p", str(_top_ancestor())], capture_output=True, text=True).stdout.strip()
     except Exception:
@@ -231,9 +260,11 @@ def main(argv: list[str]) -> None:
     if "--json" in argv:  # for the web server, which runs the probes in a subprocess to stay light
         import json
 
-        print(json.dumps({"os": SYSTEM, "app": responsible_app(), "permissions": status(request=request)}))
+        print(json.dumps({"os": SYSTEM, "app": responsible_app(), "binary": responsible_binary(),
+                          "launchd": launched_by_launchd(), "permissions": status(request=request)}))
         return
-    print(f"Système : {SYSTEM} — application à autoriser : {responsible_app()}\n")
+    print(f"Système : {SYSTEM} — application à autoriser : {responsible_app()}"
+          + (f" ({responsible_binary()})" if launched_by_launchd() else "") + "\n")
     for p in status(request=request):
         print(f"{'✅' if p['ok'] else '❌'} {p['label']}: {p['detail']}")
         if not p["ok"] and p.get("how"):

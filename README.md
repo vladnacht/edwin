@@ -13,12 +13,13 @@ The name is a setting (`ASSISTANT_NAME` in `.env`). It is both what he calls him
 uv sync          # once
 uv run edwin    # opens http://127.0.0.1:8787
 ```
-On a Mac you can also double-click `Edwin.command`. The first visit opens the **setup wizard** (brain, voice, ears, you, verification): keys are tested live and saved **encrypted** in `data/jarvis.db` (the encryption key lives in the macOS Keychain). No `.env` needed — it remains an optional developer layer, and an explicit environment variable still overrides everything. After the setup, the page shows the **globe**, which breathes at rest, ripples while listening, spins while thinking and pulses with the voice; the assistant runs as a worker process you can stop and start from the page.
+On a Mac you can also double-click `Edwin.command`, or have him start at login (`uv run edwin install`, see below). The first visit opens the **setup wizard** (brain, voice, ears, you, verification): keys are tested live and saved **encrypted** in `data/jarvis.db` (the encryption key lives in the macOS Keychain). No `.env` needed — it remains an optional developer layer, and an explicit environment variable still overrides everything. After the setup, the page shows the **globe**, which breathes at rest, ripples while listening, spins while thinking and pulses with the voice; the assistant runs as a worker process you can stop and start from the page.
 
 ## Commands
 | Command | What it does |
 |---|---|
-| `uv run edwin` | Web interface (setup wizard + globe) and the assistant |
+| `uv run edwin` | Web interface (setup wizard + globe) and the assistant (`serve --no-browser` to not open the page) |
+| `uv run edwin install` / `uninstall` | macOS: start at login through a LaunchAgent, or stop doing so (see « Start at login ») |
 | `uv run edwin check` | Health check: ElevenLabs voice, local Whisper + name detection, Claude key + Max login, Hugging Face |
 | `uv run edwin chat` | Text chat in the terminal (same brain, memory, reminders) |
 | `uv run edwin stop` | Turn it off from any terminal (or say « Edwin, arrête-toi », or Ctrl-C) |
@@ -29,6 +30,7 @@ On a Mac you can also double-click `Edwin.command`. The first visit opens the **
 - `jarvis/config.py`: settings = environment > database (web setup) > `.env`. `settings_store.py` + `vault.py` hold the encrypted values.
 - `jarvis/web/events.py`: the voice worker streams its state (idle / listening / thinking / speaking, text, audio level) to the server, which animates the globe.
 - `jarvis/brain.py`: one persistent Claude Agent SDK session. It uses `CLAUDE_API_KEY` first and falls back to the Claude Code (Max) login on auth/billing errors. It is isolated from your `~/.claude` settings and hooks.
+- `jarvis/autostart.py`: the macOS LaunchAgent (`edwin install`) and the « Lancer Edwin à l'ouverture de session » switch.
 - `jarvis/tools.py`: memory, reminders, iMessage, opening apps/URLs, Apple Shortcuts. Web search is Claude's built-in.
 - `jarvis/voice/`:
   - `recorder.py`: microphone input and end of sentence (webrtcvad)
@@ -41,7 +43,7 @@ On a Mac you can also double-click `Edwin.command`. The first visit opens the **
   - `logs/jarvis.log`: includes the latency of each voice turn
 
 ## Hands: browser and Mac
-- **Browser**: Playwright's MCP server (`npm install` at the project root installs it) drives Google Chrome with the assistant's own profile in `data/browser`. Sign in to Google there once; it stays signed in. The `navigateur` specialist uses it for anything inside a web page (write in Gemini, fill forms, upload files).
+- **Browser**: Playwright's MCP server (`npm install` at the project root installs it) drives Google Chrome with the assistant's own profile in `data/browser`. Sign in to Google there once; it stays signed in. The `navigateur` specialist uses it for anything inside a web page (write in Gemini, fill forms, upload files). The bridge only runs **on demand**: it is switched off as soon as the session starts and switched on (150 ms) the first time the `navigateur` is called, then stopped again, Chrome included, after ten minutes without a browser action (`BROWSER_IDLE` in `brain.py`).
 - **Mac applications**: `jarvis/desktop.py` gives the `ordinateur` specialist a screenshot, clicks, typing, shortcuts, scrolling and drag (Quartz events). macOS asks once for **Screen Recording** and **Accessibility** for the app that launches the assistant.
 - Both run on `JARVIS_MODEL_NAVIGATOR` (Sonnet by default: reliable vision and judgement).
 
@@ -51,6 +53,11 @@ No new Apple ID: the assistant uses the Messages account already signed in on th
 ## Connections (Google, GitHub, Notion, iMessage) and system permissions
 All in the settings page (⚙ Réglages → tab **Connexions**; the HUD's « Connecter » buttons act directly). The **Permissions** card detects the OS (macOS / Windows / Linux), checks each permission for real (screen, accessibility, automation, microphone on macOS; microphone and notes about Wayland on Linux), triggers the system prompts and opens the right settings pane; `uv run edwin permissions [--request]` does the same from a terminal. The **publisher** registers each OAuth application once (client id + secret, saved encrypted); the page shows where and the redirect URI to declare (`http://127.0.0.1:8787/oauth/<provider>/callback`). Every **user** then just clicks « Connecter », approves in the browser and lands back on the page; tokens are stored encrypted and Google's are refreshed automatically (`jarvis/integrations.py`).
 
+## Start at login (launchd)
+`uv run edwin install` writes `~/Library/LaunchAgents/com.edwin.assistant.plist` and loads it: launchd runs `.venv/bin/python -m jarvis serve --no-browser` from the project folder at every login (and right away), restarts it after a crash (not after a deliberate stop), and keeps its output in `data/logs/launchd.out.log` / `launchd.err.log`. The page then answers on http://127.0.0.1:8787 and starts the worker as usual. `uv run edwin uninstall` removes it; the switch **Lancer Edwin à l'ouverture de session** (⚙ Réglages → Connexions) does the same from the page. If a server you started by hand is still running, launchd's copy retries every 30 s and takes over as soon as yours stops. Useful: `launchctl kickstart -k gui/$UID/com.edwin.assistant` restarts it, `launchctl print gui/$UID/com.edwin.assistant` shows its state.
+
+**Permissions change hands.** macOS attributes Screen Recording, Accessibility, Microphone, Automation and Full Disk Access to the *application* that launched the process: Terminal or Claude when you run `uv run edwin` from there. Under launchd there is no application above the assistant, so the permissions belong to the Python binary itself (`~/.local/share/uv/python/…/bin/python3.13`, shown by the Permissions card as « Python (launchd) » with its path, and by `uv run edwin permissions`) — and what you granted to Terminal or Claude does **not** carry over. To grant them again, with the assistant running under launchd: on the Permissions card, « Demander les permissions manquantes » makes macOS show its prompts for Screen Recording, Accessibility and the microphone (the binary is added to the lists; tick it there, Accessibility asks for your password). Full Disk Access has no prompt: open the pane, press « + », press ⌘⇧G and paste the binary's path (« Révéler le binaire dans le Finder » on the card shows it), then restart the assistant (■ then ▶). The first iMessage send asks once to control Messages. If you later move the project or recreate `.venv` (`uv sync` after a Python upgrade changes the binary), run `uv run edwin install` again and re-grant.
+
 ## Rules of address
 Edwin always uses « vous » and calls you by `OWNER_TITLE` (« Monsieur »), including in his instant phrases (« Un instant, Monsieur. »). Change the title in `.env`; the phrases are regenerated at the next start.
 
@@ -59,7 +66,7 @@ Measured on an Apple Silicon MacBook: at rest the assistant process uses ~0.3 % 
 - **Two-stage hearing**: a small Whisper model (`WHISPER_QUICK_MODEL`, ~150 MB) reads ambient speech about once a second just to notice the name; the full model only works on what is addressed to the assistant (and confirms a wake-up before taking over).
 - **The web server stays light**: it never loads the speech or voice stacks; the assistant runs as a separate worker you can stop from the page.
 - **The globe** renders at 24 fps with half its points at rest, 60 fps only while listening, thinking or speaking, and not at all when the tab is hidden.
-Memory: ~1.1 GB for the worker (both Whisper models), ~280 MB for the Playwright browser bridge, ~150 MB for the server. For a weaker machine, choose `whisper-small` in the Oreilles step, or the cloud engine (ElevenLabs Scribe) which needs no local model at all.
+Memory, measured at rest with `ps -o rss` on the worker's process tree: 1 596 MB before the browser bridge went on demand — the voice worker with both Whisper models 1 189 MB, the Claude CLI 313 MB, the Playwright bridge 74 MB (plus Chrome, about 1 GB, whenever a page was open). The bridge now costs nothing at rest: it starts in 150 ms when the `navigateur` is called and is stopped, Chrome with it, after ten minutes without a browser action. The server stays around 150 MB. For a weaker machine, choose `whisper-small` in the Oreilles step, or the cloud engine (ElevenLabs Scribe) which needs no local model at all.
 
 ## Tuning
 - Conversation feel: `FOLLOW_UP_WINDOW`, `ACK_DELAY` (filler only when Claude is slow) and the 0.6 s end-of-sentence silence live at the top of `jarvis/voice/loop.py` and `recorder.py`.

@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import os
+import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
@@ -13,6 +14,7 @@ from claude_agent_sdk import (
     AssistantMessage,
     ClaudeAgentOptions,
     ClaudeSDKClient,
+    HookMatcher,
     ResultMessage,
     StreamEvent,
     TextBlock,
@@ -44,9 +46,12 @@ class AuthFailed(Exception):
 
 PLAYWRIGHT_BIN = ROOT / "node_modules" / ".bin" / "mcp-server-playwright"
 BROWSER_PROFILE = DATA / "browser"  # the assistant's own Chrome profile: sign in there once, it stays signed in
+BROWSER_IDLE = 600  # seconds without a browser tool call before the Playwright bridge (and Chrome) is stopped
+BROWSER_CHECK = 30  # how often the idle timer is checked
 
 
 def mcp_servers() -> dict:
+    """The session's MCP servers. Playwright is declared here but only runs on demand: see Brain.browser."""
     servers = {tools.SERVER_NAME: tools.server, desktop.SERVER_NAME: desktop.server}
     if PLAYWRIGHT_BIN.exists():
         BROWSER_PROFILE.mkdir(parents=True, exist_ok=True)
@@ -154,9 +159,15 @@ class Brain:
         self._client: ClaudeSDKClient | None = None
         self._session_id: str | None = None
         self._lock = asyncio.Lock()
+        self._servers: dict = {}
+        self._browser_on = False
+        self._browser_used = 0.0
+        self._browser_lock = asyncio.Lock()
+        self._janitor: asyncio.Task | None = None
 
     def _options(self) -> ClaudeAgentOptions:
         WORKSPACE.mkdir(parents=True, exist_ok=True)
+        self._servers = mcp_servers()
         return ClaudeAgentOptions(
             system_prompt=system_prompt(),
             model=self.model,
@@ -165,7 +176,8 @@ class Brain:
             allowed_tools=["WebSearch", "WebFetch", "Agent", "Read", "Write", "Edit", "Glob", "Grep",
                            *tools.tool_names, *desktop.tool_names, "mcp__playwright"],
             agents=specialists(),
-            mcp_servers=mcp_servers(),
+            mcp_servers=self._servers,
+            hooks={"PreToolUse": [HookMatcher(matcher="Agent|Task|mcp__playwright__.*", hooks=[self._before_tool], timeout=30)]},
             strict_mcp_config=True,
             setting_sources=[],  # keep the owner's own ~/.claude hooks, plugins and CLAUDE.md out
             permission_mode="dontAsk",
@@ -183,15 +195,65 @@ class Brain:
             self._client = ClaudeSDKClient(self._options())
             await self._client.connect()
             log.info("Claude connected via %s", "API key" if self.mode == "key" else "Max login")
+            self._browser_on = "playwright" in self._servers  # the CLI started it with the session…
+            try:
+                await self.browser(False)  # …and it goes away until the navigateur needs it
+            except Exception as e:
+                log.warning("could not stop the browser bridge: %s", e)
+            self._janitor = asyncio.create_task(self._browser_janitor())
 
     async def warm_up(self) -> None:
         """Connect and run one tiny turn: the first turn of a session is several seconds slower."""
         await self.ask("[démarrage du système, pas l'utilisateur] Réponds uniquement : prêt.", "système")
 
     async def close(self) -> None:
+        if self._janitor:
+            self._janitor.cancel()
+            self._janitor = None
         if self._client:
             await self._client.disconnect()
             self._client = None
+        self._browser_on = False
+
+    # ---- the browser, on demand
+    #
+    # The CLI cannot add a stdio MCP server to a running session, so Playwright is declared with the
+    # session but switched off as soon as the session is up (its process is gone within 50 ms) and
+    # switched back on the first time the `navigateur` specialist is called (150 ms, before the
+    # specialist starts, so it inherits the browser tools). Ten minutes without a browser tool call
+    # and it is stopped again, Chrome with it.
+
+    async def _before_tool(self, data: dict, tool_use_id: str | None, context: dict) -> dict:
+        name = data.get("tool_name", "")
+        if name in ("Agent", "Task") and (data.get("tool_input") or {}).get("subagent_type") != "navigateur":
+            return {}
+        try:
+            await self.browser(True)
+        except Exception as e:
+            log.warning("could not start the browser bridge: %s", e)
+        return {}
+
+    async def browser(self, on: bool) -> None:
+        """Start or stop the Playwright bridge inside the running session."""
+        if not self._client or "playwright" not in self._servers:
+            return
+        async with self._browser_lock:
+            if on:
+                self._browser_used = time.monotonic()
+            if on == self._browser_on:
+                return
+            await self._client.toggle_mcp_server("playwright", on)
+            self._browser_on = on
+            log.info("browser bridge %s", "started" if on else "stopped")
+
+    async def _browser_janitor(self) -> None:
+        while True:
+            await asyncio.sleep(BROWSER_CHECK)
+            if self._browser_on and not self._lock.locked() and time.monotonic() - self._browser_used > BROWSER_IDLE:
+                try:
+                    await self.browser(False)
+                except Exception as e:
+                    log.warning("could not stop the browser bridge: %s", e)
 
     async def ask(self, text: str, channel: str, on_text: OnText | None = None) -> str:
         """Send one user turn; stream reply text to `on_text`; return the full reply."""

@@ -12,7 +12,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .. import integrations, permissions, settings_store
+from .. import autostart, integrations, permissions, settings_store
 from ..identity import TAGLINES
 from ..config import settings
 from ..paths import ROOT, WEB_DIST
@@ -99,7 +99,7 @@ async def snapshot() -> dict:
             "system": {"brain": _short_model(settings.model), "engineer": _short_model(settings.model_engineer),
                        "strategist": _short_model(settings.model_strategist),
                        "navigator": _short_model(settings.model_navigator),
-                       "browser": "Playwright · Chrome" if (ROOT / "node_modules" / ".bin" / "mcp-server-playwright").exists() else "non installé",
+                       "browser": "Playwright · Chrome, à la demande" if (ROOT / "node_modules" / ".bin" / "mcp-server-playwright").exists() else "non installé",
                        "hearing": checks.hearing_info().get("detail", "—"), "voice": settings.tts_model.replace("eleven_", "").replace("_", " ")}}
 
 
@@ -271,21 +271,61 @@ async def oauth_callback(provider: str, code: str = "", state: str = "", error: 
     return RedirectResponse(f"/?view=setup&tab=connexions&connected={provider}")
 
 
+def _who() -> dict:
+    """The application (or, under launchd, the Python binary) macOS attributes the permissions to."""
+    return {"os": permissions.SYSTEM, "app": permissions.responsible_app(), "binary": permissions.responsible_binary(),
+            "launchd": permissions.launched_by_launchd()}
+
+
 @app.get("/api/permissions")
 async def permissions_get() -> dict:
-    return {"os": permissions.SYSTEM, "app": permissions.responsible_app(), "permissions": await permission_status()}
+    return {**_who(), "permissions": await permission_status()}
 
 
 @app.post("/api/permissions/request")
 async def permissions_request() -> dict:
     """Triggers the system prompts for whatever is missing, then reports the fresh state."""
-    return {"os": permissions.SYSTEM, "app": permissions.responsible_app(), "permissions": await permission_status(request=True)}
+    return {**_who(), "permissions": await permission_status(request=True)}
 
 
 @app.post("/api/permissions/open/{permission_id}")
 async def permissions_open(permission_id: str) -> dict:
     """Opens the settings pane where the user grants that permission."""
     return {"ok": await asyncio.to_thread(permissions.open_pane, permission_id)}
+
+
+@app.post("/api/permissions/reveal")
+async def permissions_reveal() -> dict:
+    """Shows the Python binary in the Finder: under launchd it is what gets dropped on a permission list."""
+    await asyncio.to_thread(permissions.reveal_binary)
+    return {"ok": True}
+
+
+# ---------- start at login (launchd) ----------
+
+@app.get("/api/autostart")
+async def autostart_get() -> dict:
+    return await asyncio.to_thread(autostart.status)
+
+
+@app.post("/api/autostart/enable")
+async def autostart_enable() -> dict:
+    try:
+        detail = await asyncio.to_thread(autostart.install)
+    except Exception as e:
+        return {"ok": False, "detail": str(e)[:300], **await asyncio.to_thread(autostart.status)}
+    if not autostart.under_launchd():  # this instance holds the port: launchd's copy waits for it to stop
+        detail = "Installé : Edwin se lancera à chaque ouverture de session. Cette instance continue ; launchd prend le relais dès qu'elle s'arrête."
+    return {"ok": True, "detail": detail, **await asyncio.to_thread(autostart.status)}
+
+
+@app.post("/api/autostart/disable")
+async def autostart_disable() -> dict:
+    try:
+        detail = await asyncio.to_thread(autostart.uninstall)
+    except Exception as e:
+        return {"ok": False, "detail": str(e)[:300], **await asyncio.to_thread(autostart.status)}
+    return {"ok": True, "detail": detail, **await asyncio.to_thread(autostart.status)}
 
 
 @app.get("/api/imessage/status")
