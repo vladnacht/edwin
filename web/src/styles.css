@@ -166,5 +166,10 @@ summary { cursor: pointer; color: var(--muted); font-size: 14px; }
 .checks { display: grid; gap: 8px; margin-top: 10px; }
 .check { display: flex; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); }
 .check small { color: var(--muted); text-align: right; }
+.switch { flex: none; width: 42px; height: 22px; padding: 0; border: 1px solid var(--line-strong); border-radius: 11px; background: rgba(3, 8, 18, 0.8); cursor: pointer; position: relative; transition: background 0.2s, border-color 0.2s; }
+.switch .knob { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--muted); transition: transform 0.2s, background 0.2s; }
+.switch.on { background: rgba(94, 200, 255, 0.18); border-color: var(--cyan); }
+.switch.on .knob { transform: translateX(20px); background: var(--cyan); box-shadow: 0 0 8px rgba(94, 200, 255, 0.6); }
+.switch:focus-visible { outline: 1px solid var(--cyan); outline-offset: 2px; }
 .chosen { display: flex; gap: 20px; margin-top: 10px; font-size: 14px; color: var(--muted); }
 .chosen b { color: var(--text); font-weight: 500; }
