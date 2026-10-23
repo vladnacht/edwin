@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, type IMessageStatus, type Permission, type Provider, type Result, type SetupData } from "./api";
+import { api, type Autostart as AutostartData, type IMessageStatus, type PermissionsData, type Provider, type Result, type SetupData } from "./api";
 
 export interface Notice {
   kind: "ok" | "bad";
@@ -64,6 +64,7 @@ export function ConnectionsPanel({ notice }: { notice?: Notice | null }) {
     <>
       {notice && <div className={`result ${notice.kind}`} style={{ marginBottom: 14 }}>{notice.kind === "ok" ? "✓" : "✗"} {notice.text}</div>}
       <Permissions />
+      <Autostart name={setup?.values.ASSISTANT_NAME || "Edwin"} />
       {!providers && <div className="card" style={{ marginBottom: 16 }}>Chargement…</div>}
       {providers?.map((p) => {
         const about = ABOUT[p.id];
@@ -179,7 +180,7 @@ function ResultLineLocal({ r }: { r: Result | null }) {
 const OS_LABEL: Record<string, string> = { Darwin: "macOS", Windows: "Windows", Linux: "Linux" };
 
 function Permissions() {
-  const [data, setData] = useState<{ os: string; app: string; permissions: Permission[] } | null>(null);
+  const [data, setData] = useState<PermissionsData | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => { api.permissions().then(setData); }, []);
   const request = async () => {
@@ -199,6 +200,14 @@ function Permissions() {
       <p className="lead" style={{ marginTop: 10 }}>
         Pour voir l'écran, cliquer et taper dans les applications, et écouter. {data?.os === "Darwin" ? <>macOS les attribue à l'application qui lance l'assistant : ici <b>{data.app}</b>.</> : <>Détecté : {os}.</>}
       </p>
+      {data?.launchd && (
+        <div className="hint" style={{ margin: "-8px 0 14px" }}>
+          Lancé par launchd (démarrage automatique), l'assistant n'a aucune application au-dessus de lui : macOS attribue les permissions au binaire Python <code className="path">{data.binary}</code>, et ce qui a été accordé au Terminal ou à Claude ne compte pas pour lui. « Demander les permissions manquantes » déclenche les invites (écran, accessibilité, micro) ; pour l'accès complet au disque, qui n'en a pas, ajoutez ce fichier avec « + » dans le réglage (⌘⇧G pour coller son chemin), puis redémarrez l'assistant.
+          <div className="row" style={{ marginTop: 6 }}>
+            <button className="btn small" onClick={() => api.revealBinary()}>Révéler le binaire dans le Finder</button>
+          </div>
+        </div>
+      )}
       <div className="checks">
         {data?.permissions.map((p) => (
           <div key={p.id} className="check" style={{ alignItems: "center" }}>
@@ -219,6 +228,46 @@ function Permissions() {
         )}
         <button className="btn" disabled={busy} onClick={() => api.permissions().then(setData)}>Revérifier</button>
       </div>
+    </div>
+  );
+}
+
+/** Start at login: a macOS LaunchAgent runs the web app (and so the assistant) without any terminal. */
+function Autostart({ name }: { name: string }) {
+  const [data, setData] = useState<AutostartData | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  useEffect(() => { api.autostart().then(setData); }, []);
+  if (data && !data.available) return null;
+  const toggle = async () => {
+    if (!data) return;
+    setBusy(true); setNotice(null);
+    try {
+      const r = data.installed ? await api.autostartDisable() : await api.autostartEnable();
+      setNotice({ kind: r.ok ? "ok" : "bad", text: r.detail });
+      setData(await api.autostart());
+    } finally { setBusy(false); }
+  };
+  return (
+    <div className="card" style={{ marginBottom: 16 }}>
+      <div className="row" style={{ justifyContent: "space-between" }}>
+        <h1 style={{ margin: 0 }}>Démarrage</h1>
+        <label className="switch">
+          <input type="checkbox" checked={!!data?.installed} disabled={busy || !data} onChange={toggle} />
+          <span className="track" aria-hidden="true" />
+          <span>Lancer {name} à l'ouverture de session</span>
+        </label>
+      </div>
+      <p className="lead" style={{ marginTop: 10 }}>
+        launchd démarre l'interface et l'assistant dès que vous ouvrez votre session, sans fenêtre de terminal, et les relance s'ils s'arrêtent sur une erreur. En ligne de commande : <code>uv run edwin install</code> / <code>uninstall</code>.
+      </p>
+      {data?.installed && (
+        <div className="hint">
+          {data.launchd ? "Cette instance a été lancée par launchd." : "Un serveur lancé à la main tourne en ce moment : launchd prend le relais dès qu'il s'arrête."}
+          {" "}Dans ce mode, macOS attribue les permissions au binaire Python (voir la carte Permissions). Journaux : data/logs/launchd.err.log.
+        </div>
+      )}
+      {notice && <div className={`result ${notice.kind}`}>{notice.kind === "ok" ? "✓" : "✗"} {notice.text}</div>}
     </div>
   );
 }

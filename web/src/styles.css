@@ -140,6 +140,17 @@ input:focus, select:focus { border-color: var(--cyan); box-shadow: 0 0 10px rgba
 .btn.small { padding: 4px 10px; font-size: 12px; }
 .btn.on { border-color: var(--cyan); color: var(--cyan); }
 .btn:disabled { opacity: 0.5; cursor: default; }
+code { font-family: "SF Mono", Menlo, monospace; font-size: 0.88em; color: var(--cyan-soft); white-space: nowrap; }
+code.path { white-space: normal; overflow-wrap: anywhere; }
+/* on/off switch (start at login) */
+.switch { display: inline-flex; align-items: center; gap: 10px; margin: 0; font-size: 14px; letter-spacing: 0.04em; text-transform: none; color: var(--text); cursor: pointer; }
+.switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+.switch .track { flex: none; position: relative; width: 40px; height: 22px; border: 1px solid var(--line-strong); border-radius: 11px; background: rgba(3, 8, 18, 0.8); transition: background 0.2s, border-color 0.2s; }
+.switch .track::after { content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: var(--muted); transition: transform 0.2s, background 0.2s; }
+.switch input:checked + .track { background: rgba(94, 200, 255, 0.25); border-color: var(--cyan); }
+.switch input:checked + .track::after { transform: translateX(18px); background: var(--cyan); box-shadow: 0 0 8px var(--cyan); }
+.switch input:focus-visible + .track { box-shadow: 0 0 10px rgba(94, 200, 255, 0.45); }
+.switch input:disabled + .track { opacity: 0.5; }
 .result { margin-top: 10px; font-size: 14px; padding: 8px 10px; border: 1px solid var(--line); }
 .result.ok { border-color: rgba(88, 214, 141, 0.5); color: var(--ok); }
 .result.bad { border-color: rgba(255, 107, 107, 0.5); color: var(--bad); }

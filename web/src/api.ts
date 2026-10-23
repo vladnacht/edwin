@@ -26,6 +26,25 @@ export interface Permission {
   pane?: string;
 }
 
+export interface PermissionsData {
+  os: string;
+  app: string;
+  binary?: string;
+  launchd?: boolean;
+  permissions: Permission[];
+}
+
+/** Start at login through a macOS LaunchAgent (`edwin install`). */
+export interface Autostart {
+  available: boolean;
+  installed: boolean;
+  loaded: boolean;
+  launchd: boolean;
+  plist: string;
+  python: string;
+  binary: string;
+}
+
 export interface SetupData {
   values: Record<string, string>;
   secrets: Record<string, { set: boolean; hint: string }>;
@@ -92,9 +111,13 @@ export const api = {
   workerStart: () => call<{ ok: boolean; detail?: string }>("/api/worker/start", { method: "POST" }),
   workerStop: () => call<{ ok: boolean }>("/api/worker/stop", { method: "POST" }),
   integrations: () => call<{ providers: Provider[] }>("/api/integrations"),
-  permissions: () => call<{ os: string; app: string; permissions: Permission[] }>("/api/permissions"),
-  requestPermissions: () => call<{ os: string; app: string; permissions: Permission[] }>("/api/permissions/request", { method: "POST" }),
+  permissions: () => call<PermissionsData>("/api/permissions"),
+  requestPermissions: () => call<PermissionsData>("/api/permissions/request", { method: "POST" }),
   openPermission: (id: string) => call<{ ok: boolean }>(`/api/permissions/open/${id}`, { method: "POST" }),
+  revealBinary: () => call<{ ok: boolean }>("/api/permissions/reveal", { method: "POST" }),
+  autostart: () => call<Autostart>("/api/autostart"),
+  autostartEnable: () => call<Autostart & { ok: boolean; detail: string }>("/api/autostart/enable", { method: "POST" }),
+  autostartDisable: () => call<Autostart & { ok: boolean; detail: string }>("/api/autostart/disable", { method: "POST" }),
   imessageStatus: (fresh = false) => call<IMessageStatus>(`/api/imessage/status?fresh=${fresh}`),
   imessageInstall: () => call<Result>("/api/imessage/install", { method: "POST" }),
   imessageDetect: () => call<Result>("/api/imessage/detect", { method: "POST" }),
