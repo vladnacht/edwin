@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [develop]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Lint and unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.3.2
+        with:
+          python-version: "3.13"
+          enable-cache: true
+
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run pytest
+
+  web:
+    name: Web build is up to date
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - run: npm ci
+      - run: npm run build
+
+      # web/dist is committed so that users never need npm: it must be exactly what the sources build.
+      - name: Check that web/dist matches the build
+        working-directory: .
+        run: |
+          if [ -n "$(git status --porcelain -- web/dist)" ]; then
+            git status --short -- web/dist
+            echo "::error::web/dist is out of date. Run 'cd web && npm ci && npm run build' and commit the result."
+            exit 1
+          fi
