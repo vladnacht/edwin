@@ -1,4 +1,4 @@
-"""Entry point: `edwin` (web app) | `edwin voice | chat | check | permissions | stop`."""
+"""Entry point: `edwin` (web app) | `edwin voice | chat | check | alerts | permissions | stop`."""
 
 import asyncio
 import logging
@@ -52,7 +52,7 @@ async def chat() -> None:
 
 
 async def voice() -> None:
-    from . import scheduler
+    from . import scheduler, watch
     from .brain import Brain
     from .channels import imessage
     from .voice import loop, tts
@@ -73,6 +73,10 @@ async def voice() -> None:
         if channel:
             await imessage.morning_briefing(brain, channel)
 
+    async def alert(text: str) -> None:  # proactive alerts go to the phone only
+        print(f"📣 {text}")
+        await channel.message_owner(text)
+
     # `edwin stop`, the web page or Ctrl-C: shut down cleanly, once, even if several signals arrive.
     task = asyncio.current_task()
     stopping = False
@@ -88,14 +92,16 @@ async def voice() -> None:
     PID_FILE.write_text(str(os.getpid()))
     reminders = asyncio.create_task(scheduler.run(remind, briefing if channel else None))
     messages = asyncio.create_task(channel.run()) if channel else None
+    alerts = asyncio.create_task(watch.run(alert)) if channel else None
     try:
         await loop.run(brain)
     except asyncio.CancelledError:
         print(f"{settings.assistant_name} s'éteint. À bientôt.")
     finally:
         reminders.cancel()
-        if messages:
-            messages.cancel()
+        for task in (messages, alerts):
+            if task:
+                task.cancel()
         try:
             await asyncio.wait_for(asyncio.shield(brain.close()), 5)
         except (asyncio.CancelledError, Exception):
@@ -142,13 +148,16 @@ def main() -> None:
             asyncio.run(voice())
         except KeyboardInterrupt:  # Ctrl-C: voice() already said goodbye
             pass
+    elif command == "alerts":
+        from .watch import once
+        asyncio.run(once(really_send="--send" in sys.argv[2:]))
     elif command == "stop":
         stop()
     elif command == "permissions":
         from .permissions import main as permissions
         permissions(sys.argv[2:])
     else:
-        sys.exit(f"Commande inconnue {command!r}. Utilisez : serve | voice | chat | check | permissions | stop")
+        sys.exit(f"Commande inconnue {command!r}. Utilisez : serve | voice | chat | check | alerts | permissions | stop")
 
 
 if __name__ == "__main__":

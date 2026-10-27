@@ -3,6 +3,7 @@
 **Engine for Digital Workflows, Integrations & Notifications**: a personal bilingual (French / English) assistant in the spirit of Tony Stark's JARVIS — named after Edwin Jarvis, the Stark family's butler.
 - **At your Mac:** say his name in a sentence (« Edwin, quelle heure est-il ? »), greet him (« Bonjour Edwin »), or clap twice — he answers « Monsieur ? » and listens.
 - **From your iPhone:** over iMessage, in your own « to myself » thread (text and voice memos), plus a weekday morning briefing.
+- **Of his own accord:** a failed deployment, an important mail, a meeting in ten minutes — he writes to the phone without being asked.
 
 Claude is the brain (a fast model for the conversation, which delegates development to an *ingénieur* on Opus and dense work to a *stratège* on Fable), ElevenLabs the voice (one bilingual voice: a French speaker fluent in English, so the timbre never changes), and Whisper the ears (local on Apple Silicon or any CPU/GPU; ElevenLabs Scribe in the cloud as a fallback).
 
@@ -22,6 +23,7 @@ On a Mac you can also double-click `Edwin.command`. The first visit opens the **
 | `uv run edwin check` | Health check: ElevenLabs voice, local Whisper + name detection, Claude key + Max login, Hugging Face |
 | `uv run edwin chat` | Text chat in the terminal (same brain, memory, reminders) |
 | `uv run edwin stop` | Turn it off from any terminal (or say « Edwin, arrête-toi », or Ctrl-C) |
+| `uv run edwin alerts [--send]` | One sweep of the proactive alerts (failed deployments, important mail, meetings): dry run, or really sent and recorded with `--send` |
 | `uv run edwin voice` | Voice mode. Say his name in your request, or call him (« Edwin ? », « Hey Edwin », two claps), wait for « Monsieur ? », then ask. For 5 s after each reply you can continue without the name |
 
 ## Tests
@@ -57,6 +59,14 @@ The same two commands run in GitHub Actions on every pull request and on `develo
 
 ## iMessage
 No new Apple ID: the assistant uses the Messages account already signed in on this Mac and only reads your « to myself » thread. Settings → Connexions → iMessage walks through it: install `imsg` (Homebrew), grant **Full Disk Access** to the app that launches the assistant, enter your own number or Apple ID e-mail, « Détecter » finds the thread, « Envoyer un message test » checks sending (macOS asks once to let the app control Messages). His messages carry an invisible mark so he never answers himself. Voice memos are transcribed locally and answered with text plus an audio reply; `message_owner`, reminders and the morning briefing (`BRIEFING_TIME`, weekdays) use the same thread. Code: `jarvis/channels/imessage.py`.
+
+### Proactive alerts
+Once iMessage is set up, the voice worker keeps a quiet watch (`jarvis/watch.py`): one sweep every three minutes, never a tight loop, so it costs nothing at rest. Three watches, each with its own switch in the iMessage card (Réglages → Connexions), on by default and applied without a restart:
+- **Déploiements** (`ALERTS_DEPLOYS`): a GitHub Actions run that failed since the last sweep, in any repository pushed within the last seven days → « Monsieur, le déploiement *workflow* de *dépôt* a échoué sur *branche* : *lien* ».
+- **Mails importants** (`ALERTS_MAIL`): new unread mail marked important in the primary inbox (`in:inbox category:primary is:important is:unread`) → sender and subject, one line per mail, grouped in a single message when several arrive together.
+- **Réunions** (`ALERTS_MEETINGS`): an event of the primary calendar starting in ten minutes → title, time and Meet link. Declined and all-day events are skipped.
+
+Everything sent is recorded in `data/jarvis.db` (table `alerts`), so an alert is never sent twice, even after a restart. Between 23:00 and 07:00 only meeting reminders go out; failures and mail from the night are reported after 07:00 (within 24 hours). GitHub and Google must be connected; if one is not, that watch simply logs a warning once and the others keep running. `uv run edwin alerts` runs one sweep by hand and prints what would be sent (dry run, nothing recorded); `uv run edwin alerts --send` really sends and records it, handy to test with an event created ten minutes ahead or a mail to yourself marked important.
 
 ## Connections (Google, GitHub, Notion, iMessage) and system permissions
 All in the settings page (⚙ Réglages → tab **Connexions**; the HUD's « Connecter » buttons act directly). The **Permissions** card detects the OS (macOS / Windows / Linux), checks each permission for real (screen, accessibility, automation, microphone on macOS; microphone and notes about Wayland on Linux), triggers the system prompts and opens the right settings pane; `uv run edwin permissions [--request]` does the same from a terminal. The **publisher** registers each OAuth application once (client id + secret, saved encrypted); the page shows where and the redirect URI to declare (`http://127.0.0.1:8787/oauth/<provider>/callback`). Every **user** then just clicks « Connecter », approves in the browser and lands back on the page; tokens are stored encrypted and Google's are refreshed automatically (`jarvis/integrations.py`).
