@@ -4,7 +4,6 @@ import asyncio
 import logging
 from collections import deque
 from contextlib import asynccontextmanager
-
 from urllib.parse import quote
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -13,8 +12,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .. import integrations, permissions, settings_store
-from ..identity import TAGLINES
 from ..config import settings
+from ..identity import TAGLINES
 from ..paths import ROOT, WEB_DIST
 from . import checks
 from .worker import Worker

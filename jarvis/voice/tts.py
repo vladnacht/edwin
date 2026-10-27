@@ -6,11 +6,10 @@ import logging
 import random
 import re
 
+import numpy as np
 import sounddevice as sd
 from elevenlabs.client import AsyncElevenLabs
 from elevenlabs.types import VoiceSettings
-
-import numpy as np
 
 from ..config import DATA, settings
 from ..web import events

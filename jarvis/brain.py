@@ -19,8 +19,8 @@ from claude_agent_sdk import (
 )
 
 from . import desktop, memory, tools
-from .identity import NAME_MEANINGS
 from .config import DATA, ROOT, settings
+from .identity import NAME_MEANINGS
 
 log = logging.getLogger("jarvis.brain")
 
