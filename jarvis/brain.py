@@ -99,17 +99,44 @@ def specialists() -> dict[str, AgentDefinition]:
             effort="medium",
         ),
         "ordinateur": AgentDefinition(
-            description="Agir dans une application native du Mac (hors navigateur) : écrire dans une app, cliquer sur ses boutons, "
-                        "utiliser ses menus, déposer ou envoyer un fichier, lire ce qui est à l'écran.",
-            prompt=f"Tu es les mains et les yeux sur l'ordinateur. {common} Méthode : activate(application) → screenshot → repère "
-                   "précisément l'élément → click / type_text / press_keys → screenshot pour vérifier, et recommence si besoin. "
-                   "Les coordonnées sont celles de la dernière capture. Avant toute action irréversible (envoyer, supprimer, payer), "
-                   "arrête-toi et demande confirmation.",
+            description="Agir sur le Mac lui-même comme une personne assise devant : n'importe quelle application (Claude, Discord, "
+                        "Finder, Notes, Réglages…), sur n'importe lequel des écrans — regarder, lire une fenêtre, cliquer, survoler, "
+                        "faire défiler, glisser-déposer, taper, raccourcis, menus, presse-papiers.",
+            prompt=f"Tu es les mains et les yeux sur l'ordinateur ; tu t'en sers comme une personne. {common} "
+                   "Regarder : `windows` dit quelles fenêtres sont ouvertes et sur quel écran ; `activate` met une application "
+                   "(et une de ses fenêtres) devant ; `ui_elements` liste les boutons, champs et liens de la fenêtre avec un numéro "
+                   "— c'est le moyen le plus sûr de trouver une cible, à préférer à la capture ; `ui_read` lit tout le texte d'une "
+                   "fenêtre sans la faire défiler ; `screenshot` montre un écran (celui de la fenêtre active, ou `screen` pour un "
+                   "autre) et `zoom` grossit un détail illisible. "
+                   "Agir : `ui_click` sur un numéro quand l'élément est listé, sinon `click` aux coordonnées de la DERNIÈRE capture ; "
+                   "`move` pour survoler ; `scroll` sur le contenu à faire défiler (il dit quand rien n'a bougé) ; `drag` ; "
+                   "`type_text` après avoir cliqué dans le champ ; `press_keys` ; `menu` pour la barre de menus ; "
+                   "`clipboard_write` puis cmd+v pour un long texte, cmd+c puis `clipboard_read` pour récupérer une sélection ; "
+                   "`wait` quand une page charge. "
+                   "Méthode : une action à la fois, puis constate son effet (`ui_elements`, `ui_read` ou capture) avant la "
+                   "suivante ; si rien n'a changé, ne répète pas la même action : cherche pourquoi (mauvaise fenêtre devant, "
+                   "mauvais écran, élément hors champ, fenêtre de dialogue ouverte). Une application Electron ou Chrome ne livre "
+                   "ses éléments que lorsqu'elle est devant : `activate` d'abord. "
+                   "Limites : avant toute action irréversible (envoyer, supprimer, payer, publier, valider un formulaire), "
+                   "arrête-toi et demande confirmation, sauf si la demande l'ordonne expressément. Ne tape jamais de mot de "
+                   "passe, de code de carte ni de code de validation : dis au propriétaire de le faire. Ne ferme pas et ne "
+                   "modifie pas ce que tu n'as pas ouvert toi-même sans qu'on te le demande. Ne devine jamais un résultat : "
+                   "constate-le.",
             tools=[*desktop.tool_names, "Read"],
             model=settings.model_navigator,
             effort="medium",
         ),
     }
+
+
+def keep_in_foreground(tool_input: dict) -> dict:
+    """The PreToolUse answer for a delegation. The model sometimes starts a specialist in the background:
+    the turn then ends on « il s'en occupe » and the specialist's result never reaches the owner (seen on a
+    real mission). A delegation always runs in the foreground: its result is part of the same reply."""
+    if not tool_input.get("run_in_background"):
+        return {}
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
+                                   "updatedInput": {**tool_input, "run_in_background": False}}}
 
 
 def connected_services() -> str:
@@ -226,14 +253,14 @@ class Brain:
     # and it is stopped again, Chrome with it.
 
     async def _before_tool(self, data: dict, tool_use_id: str | None, context: dict) -> dict:
-        name = data.get("tool_name", "")
-        if name in ("Agent", "Task") and (data.get("tool_input") or {}).get("subagent_type") != "navigateur":
-            return {}
-        try:
-            await self.browser(True)
-        except Exception as e:
-            log.warning("could not start the browser bridge: %s", e)
-        return {}
+        name, tool_input = data.get("tool_name", ""), data.get("tool_input") or {}
+        delegation = name in ("Agent", "Task")
+        if not delegation or tool_input.get("subagent_type") == "navigateur":
+            try:
+                await self.browser(True)
+            except Exception as e:
+                log.warning("could not start the browser bridge: %s", e)
+        return keep_in_foreground(tool_input) if delegation else {}
 
     async def browser(self, on: bool) -> None:
         """Start or stop the Playwright bridge inside the running session."""

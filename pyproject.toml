@@ -20,6 +20,8 @@ dependencies = [
     "discord-py[voice]==2.7.1",
     "davey>=0.1.6,<0.2",
     "av>=19.0.2",
+    "pyobjc-framework-applicationservices>=12.2.2,<13 ; sys_platform == 'darwin'",
+    "pyobjc-framework-coretext>=12.2.2,<13 ; sys_platform == 'darwin'",
 ]
 
 [project.scripts]

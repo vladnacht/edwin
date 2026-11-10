@@ -62,10 +62,38 @@ class FakeQuartz:
     kCGEventFlagMaskControl = 1 << 3
     kCGEventSourceStateHIDSystemState = "hid"
     kCGSessionEventTap = "session"
+    kCGEventMouseMoved, kCGEventLeftMouseDown, kCGEventLeftMouseUp = "moved", "left-down", "left-up"
+    kCGEventRightMouseDown, kCGEventRightMouseUp, kCGEventLeftMouseDragged = "right-down", "right-up", "dragged"
+    kCGMouseButtonLeft, kCGMouseButtonRight = "left", "right"
+    kCGMouseEventClickState = "click-state"
+    kCGScrollEventUnitLine = "lines"
 
     def __init__(self) -> None:
         self.posted: list[dict] = []
         self.sources_created = 0
+        self.pointer = (0.0, 0.0)  # where the pointer is: mouse events move it, as on a real Mac
+
+    def CGEventCreateMouseEvent(self, source, kind, point, button):
+        return {"source": source, "kind": kind, "at": tuple(point), "button": button, "flags": 0}
+
+    def CGEventSetIntegerValueField(self, event, field, value):
+        event[field] = value
+
+    def CGEventCreateScrollWheelEvent(self, source, units, wheels, *amounts):
+        return {"source": source, "kind": "scroll", "units": units, "wheels": list(amounts[:wheels]), "at": None, "flags": 0}
+
+    def CGEventSetLocation(self, event, point):
+        event["at"] = tuple(point)
+
+    def CGEventCreate(self, source):
+        return {"kind": "probe"}
+
+    def CGEventGetLocation(self, event):
+        return types.SimpleNamespace(x=self.pointer[0], y=self.pointer[1])
+
+    def of(self, *kinds: str) -> list[dict]:
+        """The events of these kinds, in the order they were posted."""
+        return [e for e in self.posted if e.get("kind") in kinds]
 
     def CGEventSourceCreate(self, state):
         self.sources_created += 1
@@ -82,6 +110,8 @@ class FakeQuartz:
 
     def CGEventPost(self, tap, event):
         self.posted.append({**event, "tap": tap})
+        if event.get("kind") in ("moved", "dragged", "left-down", "left-up", "right-down", "right-up"):
+            self.pointer = event["at"]
 
 
 @pytest.fixture
@@ -90,5 +120,7 @@ def quartz(monkeypatch) -> FakeQuartz:
     monkeypatch.setattr(desktop, "Quartz", fake)
     monkeypatch.setattr(desktop, "AVAILABLE", True)
     monkeypatch.setitem(desktop._state, "source", None)
+    monkeypatch.setitem(desktop._state, "scale", 1.0)
+    monkeypatch.setitem(desktop._state, "origin", (0.0, 0.0))
     monkeypatch.setattr(desktop, "time", types.SimpleNamespace(sleep=lambda _s: None))  # no real pauses between events
     return fake
