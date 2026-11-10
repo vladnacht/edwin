@@ -179,19 +179,20 @@ async def run(send: Send, every: float = INTERVAL) -> None:
 
 
 async def once(really_send: bool = False) -> None:
-    """`edwin alerts [--send]`: one sweep by hand, printed; with --send also delivered and recorded."""
-    from .channels import imessage
+    """`edwin alerts [--send]`: one sweep by hand, printed; with --send also delivered (PREFERRED_CHANNEL) and recorded."""
+    from . import outbox
 
+    box = outbox.standalone()
     sent: list[str] = []
 
     async def show(text: str) -> None:
         print(f"→ {text}")
         if really_send:
-            await imessage.send(text, settings.imessage_chat_id)
+            await box.send(text)
         sent.append(text)
 
-    if really_send and not settings.imessage_chat_id:
-        raise SystemExit("iMessage n'est pas configuré (IMESSAGE_CHAT_ID).")
+    if really_send and not box.channels:
+        raise SystemExit("Aucun canal n'est configuré (iMessage : IMESSAGE_CHAT_ID ; Discord : DISCORD_BOT_TOKEN et DISCORD_OWNER_ID).")
     local = datetime.now(_tz())
     print(f"Veille : déploiements={'on' if settings.alerts_deploys else 'off'} mails={'on' if settings.alerts_mail else 'off'} "
           f"réunions={'on' if settings.alerts_meetings else 'off'} · {local:%H:%M}"

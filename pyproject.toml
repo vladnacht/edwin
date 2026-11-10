@@ -17,6 +17,9 @@ dependencies = [
     "cryptography>=50.0.2",
     "httpx>=0.28.1",
     "pyobjc-framework-quartz>=12.2.2 ; sys_platform == 'darwin'",
+    "discord-py[voice]==2.7.1",
+    "davey>=0.1.6,<0.2",
+    "av>=19.0.2",
 ]
 
 [project.scripts]

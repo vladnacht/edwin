@@ -15,8 +15,11 @@ from .config import settings
 
 SERVER_NAME = "jarvis"
 
-# Set by the iMessage channel once it is running: (text, with_voice) -> status message.
+# Set by the voice worker: (text, with_voice) -> status message, delivered to the active channels (see outbox.py).
 outbox: Callable[[str, bool], Awaitable[str]] | None = None
+
+# Set by the voice worker when Discord is on: (text) -> status message; the call itself runs in the background.
+caller: Callable[[str], str] | None = None
 
 # Set by the stop_assistant tool; the running mode exits after the current reply.
 stop_requested = False
@@ -90,15 +93,29 @@ async def cancel_reminder(args):
     return _ok("Cancelled.") if store.mark_done(args["id"]) else _err("No pending reminder with that number.")
 
 
-@tool("message_owner", "Send an iMessage to the owner's phone, optionally with a voice note in Jarvis's voice.",
+@tool("message_owner", "Send a message to the owner's phone (iMessage and/or Discord, per his preference), optionally with a voice note in your voice.",
       {"type": "object",
        "properties": {"text": {"type": "string", "description": "Message text"},
                       "voice": {"type": "boolean", "description": "Also attach a spoken voice note"}},
        "required": ["text"]})
 async def message_owner(args):
     if outbox is None:
-        return _err("iMessage is not set up yet, so I cannot reach the owner's phone.")
-    return _ok(await outbox(args["text"], bool(args.get("voice", False))))
+        return _err("Neither iMessage nor Discord is set up yet, so I cannot reach the owner's phone.")
+    try:
+        return _ok(await outbox(args["text"], bool(args.get("voice", False))))
+    except Exception as e:
+        return _err(str(e))
+
+
+@tool("call_owner", "Call the owner on Discord: his phone gets a notification with the link of the voice channel of his private "
+      "server, you wait about a minute there and speak the message aloud when he joins (one way: you cannot hear him); "
+      "if he does not come, the message is left as text and audio. ONLY for a genuine emergency or when the owner "
+      "explicitly asks to be called; otherwise use message_owner.",
+      {"text": Annotated[str, "What to tell him, written to be spoken (short, no links or symbols)"]})
+async def call_owner(args):
+    if caller is None:
+        return _err("Discord is not set up, so I cannot call the owner.")
+    return _ok(caller(args["text"]))
 
 
 @tool("open_app", "Open (or bring to front) a macOS application by name.", {"name": str})
@@ -148,7 +165,7 @@ async def stop_assistant(args):
 
 from . import tools_github, tools_google  # noqa: E402  (they only need the SDK and integrations)
 
-ALL_TOOLS = [*tools_google.TOOLS, *tools_github.TOOLS, stop_assistant, remember, forget, set_reminder, list_reminders, cancel_reminder, message_owner,
+ALL_TOOLS = [*tools_google.TOOLS, *tools_github.TOOLS, stop_assistant, remember, forget, set_reminder, list_reminders, cancel_reminder, message_owner, call_owner,
              open_app, open_url, list_shortcuts, run_shortcut]
 server = create_sdk_mcp_server(SERVER_NAME, tools=ALL_TOOLS)
 tool_names = [f"mcp__{SERVER_NAME}__{t.name}" for t in ALL_TOOLS]

@@ -2,8 +2,8 @@
 
 **Engine for Digital Workflows, Integrations & Notifications**: a personal bilingual (French / English) assistant in the spirit of Tony Stark's JARVIS — named after Edwin Jarvis, the Stark family's butler.
 - **At your Mac:** say his name in a sentence (« Edwin, quelle heure est-il ? »), greet him (« Bonjour Edwin »), or clap twice — he answers « Monsieur ? » and listens.
-- **From your iPhone:** over iMessage, in your own « to myself » thread (text and voice memos), plus a weekday morning briefing.
-- **Of his own accord:** a failed deployment, an important mail, a meeting in ten minutes — he writes to the phone without being asked.
+- **From your iPhone:** over iMessage, in your own « to myself » thread, and/or over Discord, in a private conversation with his bot (text and voice memos both ways), plus a weekday morning briefing. In an emergency he can « call » you on Discord.
+- **Of his own accord:** a failed deployment, an important mail, a meeting in ten minutes — he writes to the phone without being asked (iMessage, Discord or both: `PREFERRED_CHANNEL`).
 
 Claude is the brain (a fast model for the conversation, which delegates development to an *ingénieur* on Opus and dense work to a *stratège* on Fable), ElevenLabs the voice (one bilingual voice: a French speaker fluent in English, so the timbre never changes), and Whisper the ears (local on Apple Silicon or any CPU/GPU; ElevenLabs Scribe in the cloud as a fallback).
 
@@ -33,7 +33,7 @@ uv sync                  # once: installs the dev tools (pytest, ruff) with ever
 uv run pytest            # unit tests, a second or so
 uv run ruff check .      # lint: classic rules + import order (uv run ruff check . --fix tidies imports)
 ```
-The suite covers the logic that needs neither hardware nor network: the filters on what Whisper invents and the detection of his name (`hearing.py`), language guessing and sentence splitting (`tts.py`), the morning-briefing window (`scheduler.py`), key and Unicode handling for the Mac (`desktop.py`), the iMessage self-thread and his invisible signature (`channels/imessage.py`), the settings layers (`config.py`), the encrypted settings store (`vault.py`, `settings_store.py`) and the rate limits on live events (`web/events.py`). It runs on Linux as well as macOS: `tests/conftest.py` points the data folder to a temporary one, replaces `sounddevice` with a stub, and hands the tests a fake Quartz and an in-memory encryption key, so nothing touches your microphone, your Keychain or your `data/`.
+The suite covers the logic that needs neither hardware nor network: the filters on what Whisper invents and the detection of his name (`hearing.py`), language guessing and sentence splitting (`tts.py`), the morning-briefing window (`scheduler.py`), key and Unicode handling for the Mac (`desktop.py`), the iMessage self-thread and his invisible signature (`channels/imessage.py`), who the Discord bot answers, voice memos, the voice-bubble fallback, calls and the card's checks (`channels/discord.py`, with mocked Discord), where his messages go (`outbox.py`), the settings layers (`config.py`), the encrypted settings store (`vault.py`, `settings_store.py`) and the rate limits on live events (`web/events.py`). It runs on Linux as well as macOS: `tests/conftest.py` points the data folder to a temporary one, replaces `sounddevice` with a stub, and hands the tests a fake Quartz and an in-memory encryption key, so nothing touches your microphone, your Keychain or your `data/`.
 
 The same two commands run in GitHub Actions on every pull request and on `develop` (`.github/workflows/ci.yml`), together with a check that `web/dist` is exactly what `web/` builds: if you change the interface, run `cd web && npm run build` and commit the result.
 
@@ -43,7 +43,8 @@ The same two commands run in GitHub Actions on every pull request and on `develo
 - `jarvis/web/events.py`: the voice worker streams its state (idle / listening / thinking / speaking, text, audio level) to the server, which animates the globe.
 - `jarvis/brain.py`: one persistent Claude Agent SDK session. It uses `CLAUDE_API_KEY` first and falls back to the Claude Code (Max) login on auth/billing errors. It is isolated from your `~/.claude` settings and hooks.
 - `jarvis/autostart.py`: the macOS LaunchAgent (`edwin install`) and the « Lancer Edwin à l'ouverture de session » switch.
-- `jarvis/tools.py`: memory, reminders, iMessage, opening apps/URLs, Apple Shortcuts. Web search is Claude's built-in.
+- `jarvis/tools.py`: memory, reminders, `message_owner`, `call_owner` (Discord), opening apps/URLs, Apple Shortcuts. Web search is Claude's built-in.
+- `jarvis/channels/`: `imessage.py` and `discord.py`, the phone channels; `jarvis/outbox.py` sends his own messages (reminders, briefing, alerts, `message_owner`) to the active ones according to `PREFERRED_CHANNEL`.
 - `jarvis/voice/`:
   - `recorder.py`: microphone input and end of sentence (webrtcvad)
   - `hearing.py`: local Whisper transcription and name detection; nothing leaves the Mac unless the name was said
@@ -62,15 +63,34 @@ The same two commands run in GitHub Actions on every pull request and on `develo
 ## iMessage
 No new Apple ID: the assistant uses the Messages account already signed in on this Mac and only reads your « to myself » thread. Settings → Connexions → iMessage walks through it: install `imsg` (Homebrew), grant **Full Disk Access** to the app that launches the assistant, enter your own number or Apple ID e-mail, « Détecter » finds the thread, « Envoyer un message test » checks sending (macOS asks once to let the app control Messages). His messages carry an invisible mark so he never answers himself. Voice memos are transcribed locally and answered with text plus an audio reply; `message_owner`, reminders and the morning briefing (`BRIEFING_TIME`, weekdays) use the same thread. Code: `jarvis/channels/imessage.py`.
 
-### Proactive alerts
-Once iMessage is set up, the voice worker keeps a quiet watch (`jarvis/watch.py`): one sweep every three minutes, never a tight loop, so it costs nothing at rest. Three watches, each with its own switch in the iMessage card (Réglages → Connexions), on by default and applied without a restart:
+## Discord
+An **official bot** from the Discord developer portal, never your account or a second user account: automating a user account (a « self-bot ») is forbidden by Discord's rules and gets accounts banned. A bot cannot be your friend and can only write to people it shares a server with, so you give it a small private server of its own. The bot opens an outgoing connection to Discord (nothing listens on the Mac), answers **your private messages only** (`DISCORD_OWNER_ID`) and ignores everything else.
+
+What it does (code: `jarvis/channels/discord.py`):
+- **Text**: you write to the bot in private, he answers there (`canal: discord`).
+- **Voice memos**: Discord's memos (OGG/Opus) are decoded with PyAV and transcribed by the local Whisper; he answers in text and with his ElevenLabs voice, as a real voice bubble when Discord accepts it from the bot (the upload-slot protocol, flag 8192), otherwise as an mp3 attachment.
+- **His own messages**: `message_owner`, reminders, the morning briefing and the proactive alerts go to iMessage, Discord or both, per `PREFERRED_CHANNEL` (`imessage` by default, so nothing changes with iMessage alone; when the preferred channel is not set up or a send fails, the other active one is used).
+- **Calls** (`call_owner`, kept for emergencies or when you ask): a bot cannot ring a phone, so he joins the voice channel of your private server, sends « Monsieur, je vous appelle » with the channel's link (a notification on your phone: one tap to open, one to join), waits about a minute, says the message with his voice when you arrive, then leaves. If you do not come, the message stays in the conversation as text and audio. One way only for now: he speaks, he does not hear you in the voice channel.
+- Voice needs libopus (`brew install opus`; if it is missing, the copy bundled with PyAV is used) and the DAVE end-to-end encryption that Discord requires since March 2026, handled by discord.py 2.7.1 with `davey` (pinned below 0.2: davey 0.2.0 makes discord.py 2.7.1 silent).
+
+What you do yourself, once (Réglages → Connexions → Discord walks through it):
+1. On https://discord.com/developers/applications, signed in with **your own** account: « New Application », named like the assistant.
+2. Tab **Bot**: « Reset Token », copy the token and paste it into the card's « Jeton du bot » field (saved encrypted in `data/jarvis.db`). Leave « Message Content Intent » off: private messages to the bot carry their content without it.
+3. In the Discord app: « + » → « Créer un serveur » → « Pour moi et mes amis ». That is your private server with the bot; it already has a voice channel.
+4. Discord settings → Advanced → **Developer Mode**, then right-click your name → « Copier l'identifiant de l'utilisateur », and paste it into « Votre identifiant Discord ».
+5. « Enregistrer et vérifier », then « Lien d'invitation »: pick your private server and authorise (the link asks only for view, send, attach files, read history, connect and speak).
+6. The checklist should show: connected as the bot, common server found, private messages possible, voice channel found, libopus present. The server and the voice channel are found automatically when the bot is on one server (otherwise give their ids under « Réglages avancés »).
+7. Switch « Canal Discord actif » on, choose where he writes to you, restart the assistant (■ then ▶), then « Message test » and « Appel test » (touch the notification on your iPhone, then « Rejoindre le vocal »). On the iPhone, keep Discord's notifications on for direct messages.
+
+## Proactive alerts
+Once iMessage or Discord is set up, the voice worker keeps a quiet watch (`jarvis/watch.py`): one sweep every three minutes, never a tight loop, so it costs nothing at rest. Three watches, each with its own switch in the iMessage card (Réglages → Connexions); they go where `PREFERRED_CHANNEL` says, on by default and applied without a restart:
 - **Déploiements** (`ALERTS_DEPLOYS`): a GitHub Actions run that failed since the last sweep, in any repository pushed within the last seven days → « Monsieur, le déploiement *workflow* de *dépôt* a échoué sur *branche* : *lien* ».
 - **Mails importants** (`ALERTS_MAIL`): new unread mail marked important in the primary inbox (`in:inbox category:primary is:important is:unread`) → sender and subject, one line per mail, grouped in a single message when several arrive together.
 - **Réunions** (`ALERTS_MEETINGS`): an event of the primary calendar starting in ten minutes → title, time and Meet link. Declined and all-day events are skipped.
 
 Everything sent is recorded in `data/jarvis.db` (table `alerts`), so an alert is never sent twice, even after a restart. Between 23:00 and 07:00 only meeting reminders go out; failures and mail from the night are reported after 07:00 (within 24 hours). GitHub and Google must be connected; if one is not, that watch simply logs a warning once and the others keep running. `uv run edwin alerts` runs one sweep by hand and prints what would be sent (dry run, nothing recorded); `uv run edwin alerts --send` really sends and records it, handy to test with an event created ten minutes ahead or a mail to yourself marked important.
 
-## Connections (Google, GitHub, Notion, iMessage) and system permissions
+## Connections (Google, GitHub, Notion, iMessage, Discord) and system permissions
 All in the settings page (⚙ Réglages → tab **Connexions**; the HUD's « Connecter » buttons act directly). The **Permissions** card detects the OS (macOS / Windows / Linux), checks each permission for real (screen, accessibility, automation, microphone on macOS; microphone and notes about Wayland on Linux), triggers the system prompts and opens the right settings pane; `uv run edwin permissions [--request]` does the same from a terminal. The **publisher** registers each OAuth application once (client id + secret, saved encrypted); the page shows where and the redirect URI to declare (`http://127.0.0.1:8787/oauth/<provider>/callback`). Every **user** then just clicks « Connecter », approves in the browser and lands back on the page; tokens are stored encrypted and Google's are refreshed automatically (`jarvis/integrations.py`).
 
 ## Start at login (launchd)

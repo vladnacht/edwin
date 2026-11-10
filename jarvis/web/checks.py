@@ -305,6 +305,133 @@ async def imessage_test() -> dict:
     return _ok("Message envoyé : regardez votre iPhone (si macOS demande l'autorisation « Messages », acceptez puis réessayez).")
 
 
+_discord_cache: tuple[float, dict] | None = None
+
+
+def _discord_reset() -> None:
+    global _discord_cache
+    _discord_cache = None
+
+
+async def discord_status(fresh: bool = False) -> dict:
+    """The Discord bot as the Connexions card shows it: token, identity, common server, private messages, voice channel, libopus."""
+    global _discord_cache
+    if not fresh and _discord_cache and time.monotonic() - _discord_cache[0] < 60:
+        return _discord_cache[1]
+    from .. import settings_store
+    from ..channels import discord
+
+    opus = await asyncio.to_thread(discord.load_opus)
+    token, owner = settings.discord_bot_token, settings.discord_owner_id
+    info: dict = {}
+    error = ""
+    if token:
+        try:
+            info = await discord.survey(token, owner, settings.discord_guild_id, settings.discord_voice_channel_id)
+            error = info["error"]
+        except Exception as e:  # network down, Discord unreachable
+            error = _fail(e)["detail"]
+    bot, guild, room = info.get("bot"), info.get("guild"), info.get("voice_channel")
+    # Found on its own (the bot is on one server, which has a voice channel): remembered, like the iMessage thread.
+    found = {}
+    if guild and not settings.discord_guild_id:
+        found["DISCORD_GUILD_ID"] = str(guild["id"])
+    if room and not settings.discord_voice_channel_id:
+        found["DISCORD_VOICE_CHANNEL_ID"] = str(room["id"])
+    if found:
+        settings_store.set_many(found)
+        settings.reload()
+    count = len(info.get("guilds") or [])
+    if guild:
+        guild_detail = guild["name"]
+    elif settings.discord_guild_id:
+        guild_detail = f"le bot n'est pas sur le serveur {settings.discord_guild_id} : invitez-le avec « Lien d'invitation »"
+    elif count > 1:
+        guild_detail = f"le bot est sur {count} serveurs : indiquez lequel dans « Réglages avancés »"
+    else:
+        guild_detail = "invitez le bot sur votre serveur privé avec « Lien d'invitation »"
+    if not owner:
+        dm_detail = "renseignez votre identifiant Discord"
+    elif not guild:
+        dm_detail = "il faut d'abord un serveur en commun"
+    elif not info.get("owner_member"):
+        dm_detail = "vous n'êtes pas membre de ce serveur"
+    elif not info.get("dm_channel"):
+        dm_detail = "Discord refuse d'ouvrir la conversation privée"
+    else:
+        dm_detail = "conversation privée ouverte (le « Message test » le confirme)"
+    steps = [
+        {"id": "token", "label": "Connecté en tant que", "ok": bool(bot),
+         "detail": (f"{bot['username']} (bot)" if bot else error or "collez le jeton du bot") if token else "collez le jeton du bot"},
+        {"id": "guild", "label": "Serveur commun trouvé", "ok": bool(guild), "detail": guild_detail if bot else "—"},
+        {"id": "dm", "label": "Messages privés possibles", "ok": bool(guild and info.get("owner_member") and info.get("dm_channel")),
+         "detail": dm_detail if bot else "—"},
+        {"id": "voice", "label": "Salon vocal trouvé", "ok": bool(room),
+         "detail": (f"🔊 {room['name']}" + (f" (premier de {info['voice_channels']})" if info["voice_channels"] > 1 and not settings.discord_voice_channel_id else ""))
+         if room else ("créez un salon vocal sur le serveur" if guild else "—")},
+        {"id": "opus", "label": "libopus présent", "ok": bool(opus), "detail": opus or "brew install opus"},
+    ]
+    ready = all(s["ok"] for s in steps)
+    connected = ready and settings.discord_enabled
+    result = {"configured": bool(token and owner), "connected": connected, "account": bot["username"] if connected and bot else "",
+              "detail": "prêt" if connected else ("activez le canal" if ready else next(f"{s['label']} : {s['detail']}" for s in steps if not s["ok"])),
+              "steps": steps, "application_id": info.get("application_id") or "",
+              "invite_url": discord.invite_url(info["application_id"]) if info.get("application_id") else ""}
+    _discord_cache = (time.monotonic(), result)
+    return result
+
+
+_discord_refresh: asyncio.Task | None = None
+
+
+async def discord_summary(wait: float = 3.0) -> dict:
+    """For the live snapshot (globe, HUD): never waits more than `wait` seconds on Discord; the check finishes in the background."""
+    global _discord_refresh
+    if _discord_cache and time.monotonic() - _discord_cache[0] < 60:
+        return _discord_cache[1]
+    if _discord_refresh is None or _discord_refresh.done():
+        _discord_refresh = asyncio.create_task(discord_status(fresh=True))
+    try:
+        return await asyncio.wait_for(asyncio.shield(_discord_refresh), wait)
+    except Exception:  # slow network, or the check itself failed
+        if _discord_cache:
+            return _discord_cache[1]
+        return {"configured": bool(settings.discord_bot_token and settings.discord_owner_id), "connected": False, "account": "",
+                "detail": "vérification…", "steps": []}
+
+
+async def discord_test() -> dict:
+    """A private message to the owner through a short-lived connection (the same code path as the worker's)."""
+    from ..channels import discord
+
+    if not settings.discord_bot_token or not settings.discord_owner_id:
+        return _fail("Renseignez d'abord le jeton du bot et votre identifiant Discord.")
+    text = f"Bonjour {settings.owner_title or ''}, ici {settings.assistant_name}. La liaison Discord fonctionne.".replace("  ", " ")
+    try:
+        async with discord.session() as bot:
+            await bot.message_owner(text)
+    except Exception as e:
+        return _fail(e)
+    return _ok("Message envoyé : regardez Discord sur votre iPhone.")
+
+
+async def discord_call() -> dict:
+    """The real call: join the voice channel, notify the owner, speak when he joins (up to a minute), leave."""
+    from ..channels import discord
+
+    if not settings.discord_bot_token or not settings.discord_owner_id:
+        return _fail("Renseignez d'abord le jeton du bot et votre identifiant Discord.")
+    title = settings.owner_title or "Monsieur"
+    text = (f"{title}, ici {settings.assistant_name}. Ceci est un appel test : vous m'entendez dans le salon vocal de votre serveur. "
+            "Je raccroche, à bientôt.")
+    try:
+        async with discord.session() as bot:
+            outcome = await bot.call_owner(text)
+    except Exception as e:
+        return _fail(e)
+    return {"ok": outcome.startswith("Appel passé"), "detail": outcome}
+
+
 CHECKS = {
     "claude_key": lambda: claude("key"),
     "claude_subscription": lambda: claude("subscription"),

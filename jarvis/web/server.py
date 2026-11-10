@@ -29,7 +29,8 @@ EDITABLE = {
     "HEARING", "WHISPER_MODEL", "WHISPER_QUICK_MODEL", "FASTER_WHISPER_MODEL", "FASTER_WHISPER_QUICK_MODEL", "HF_TOKEN",
     "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET",
     "NOTION_CLIENT_ID", "NOTION_CLIENT_SECRET", "VOICE_ENERGY", "IMESSAGE_ENABLED", "IMESSAGE_CHAT_ID", "BRIEFING_TIME", "OWNER_HANDLES",
-    "ALERTS_DEPLOYS", "ALERTS_MAIL", "ALERTS_MEETINGS",
+    "ALERTS_DEPLOYS", "ALERTS_MAIL", "ALERTS_MEETINGS", "PREFERRED_CHANNEL",
+    "DISCORD_ENABLED", "DISCORD_BOT_TOKEN", "DISCORD_OWNER_ID", "DISCORD_GUILD_ID", "DISCORD_VOICE_CHANNEL_ID",
 }
 PUBLIC = EDITABLE - settings_store.SECRET_KEYS
 
@@ -87,6 +88,7 @@ async def permission_status(request: bool = False) -> list[dict]:
 
 async def snapshot() -> dict:
     imessage = await checks.imessage_status()
+    discord = await checks.discord_summary()
     perms = await permission_status()
     return {"configured": settings.setup_completed, "worker": worker.status(), "assistant": settings.assistant_name,
             "owner_title": settings.owner_title, **live, "transcript": list(transcript),
@@ -95,7 +97,9 @@ async def snapshot() -> dict:
             "integrations": [{"id": i["id"], "label": i["label"], "configured": i["configured"], "connected": i["connected"],
                               "account": i["account"]} for i in integrations.status()]
                             + [{"id": "imessage", "label": "iMessage", "configured": imessage["configured"],
-                                "connected": imessage["connected"], "account": imessage["account"]}],
+                                "connected": imessage["connected"], "account": imessage["account"]},
+                               {"id": "discord", "label": "Discord", "configured": discord["configured"],
+                                "connected": discord["connected"], "account": discord["account"]}],
             "system": {"brain": _short_model(settings.model), "engineer": _short_model(settings.model_engineer),
                        "strategist": _short_model(settings.model_strategist),
                        "navigator": _short_model(settings.model_navigator),
@@ -192,6 +196,8 @@ async def save_setup(body: SetupValues) -> dict:
         return {"ok": False, "detail": f"Réglages inconnus : {', '.join(refused)}"}
     settings_store.set_many({k: v.strip() for k, v in body.values.items()})
     settings.reload()
+    if any(k.startswith("DISCORD_") for k in body.values):
+        checks._discord_reset()
     return {"ok": True}
 
 
@@ -346,6 +352,21 @@ async def imessage_detect() -> dict:
 @app.post("/api/imessage/test")
 async def imessage_test() -> dict:
     return await checks.imessage_test()
+
+
+@app.get("/api/discord/status")
+async def discord_status(fresh: bool = False) -> dict:
+    return await checks.discord_status(fresh=fresh)
+
+
+@app.post("/api/discord/test")
+async def discord_test() -> dict:
+    return await checks.discord_test()
+
+
+@app.post("/api/discord/call")
+async def discord_call() -> dict:
+    return await checks.discord_call()
 
 
 @app.post("/api/integrations/{provider}/disconnect")
