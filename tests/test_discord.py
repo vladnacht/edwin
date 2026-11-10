@@ -383,7 +383,8 @@ def discord_api(guilds: list[dict], token_ok: bool = True, owner_member: bool = 
             ("GET", "/users/@me"): (200, {"id": "555", "username": "Edwin"}),
             ("GET", "/oauth2/applications/@me"): (200, {"id": "555"}),
             ("GET", "/users/@me/guilds"): (200, guilds),
-            ("GET", f"/guilds/10/members/{OWNER}"): (200, {}) if owner_member else (404, {"message": "Unknown Member"}),
+            ("GET", f"/guilds/10/members/{OWNER}"): (200, {"user": {"id": str(OWNER), "username": "vladnacht", "global_name": "Kamal"}})
+            if owner_member else (404, {"message": "Unknown Member"}),
             ("POST", "/users/@me/channels"): (200, {"id": "4242"}),
             ("GET", "/guilds/10/channels"): (200, channels),
         }
@@ -399,6 +400,7 @@ def test_the_survey_finds_the_bot_the_server_the_owner_and_the_first_voice_chann
     info = run(chan.survey("secret-token", OWNER, transport=discord_api([{"id": "10", "name": "Edwin"}])))
     assert info["bot"]["username"] == "Edwin" and info["application_id"] == "555"
     assert info["guild"]["name"] == "Edwin" and info["owner_member"] and info["dm_channel"] == "4242"
+    assert info["owner"]["global_name"] == "Kamal"  # the card shows who will receive the messages
     assert info["voice_channel"]["name"] == "Général" and info["voice_channels"] == 2
 
 
@@ -414,4 +416,4 @@ def test_the_survey_does_not_guess_between_several_servers():
 
 def test_the_survey_notices_the_owner_is_not_on_the_server():
     info = run(chan.survey("secret-token", OWNER, transport=discord_api([{"id": "10", "name": "Edwin"}], owner_member=False)))
-    assert info["owner_member"] is False
+    assert info["owner_member"] is False and info["owner"] is None

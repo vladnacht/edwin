@@ -359,7 +359,10 @@ async def discord_status(fresh: bool = False) -> dict:
     elif not info.get("dm_channel"):
         dm_detail = "Discord refuse d'ouvrir la conversation privée"
     else:
-        dm_detail = "conversation privée ouverte (le « Message test » le confirme)"
+        who = info.get("owner") or {}
+        name = who.get("global_name") or who.get("username") or str(owner)
+        handle = f" (@{who['username']})" if who.get("username") and who.get("username") != name else ""
+        dm_detail = f"avec {name}{handle} — le « Message test » le confirme"
     steps = [
         {"id": "token", "label": "Connecté en tant que", "ok": bool(bot),
          "detail": (f"{bot['username']} (bot)" if bot else error or "collez le jeton du bot") if token else "collez le jeton du bot"},

@@ -201,7 +201,7 @@ def _rest(token: str, transport: httpx.AsyncBaseTransport | None = None) -> http
 async def survey(token: str, owner_id: int, guild_id: int = 0, voice_id: int = 0,
                  transport: httpx.AsyncBaseTransport | None = None) -> dict:
     """The bot's identity, its servers, the owner's membership, a private channel with him and the voice channel."""
-    info: dict[str, Any] = {"bot": None, "application_id": None, "guilds": [], "guild": None, "owner_member": False,
+    info: dict[str, Any] = {"bot": None, "application_id": None, "guilds": [], "guild": None, "owner_member": False, "owner": None,
                             "dm_channel": None, "voice_channel": None, "voice_channels": 0, "error": ""}
     async with _rest(token, transport) as http:
         me = await http.get("/users/@me")
@@ -217,7 +217,10 @@ async def survey(token: str, owner_id: int, guild_id: int = 0, voice_id: int = 0
         gid = choose_guild([int(g["id"]) for g in guilds], guild_id)
         info["guild"] = next((g for g in guilds if int(g["id"]) == gid), None)
         if gid and owner_id:
-            info["owner_member"] = (await http.get(f"/guilds/{gid}/members/{owner_id}")).status_code == 200
+            member = await http.get(f"/guilds/{gid}/members/{owner_id}")
+            info["owner_member"] = member.status_code == 200
+            if info["owner_member"]:
+                info["owner"] = member.json().get("user")  # shown on the card: the account that will get the messages
         if owner_id:
             dm = await http.post("/users/@me/channels", json={"recipient_id": str(owner_id)})
             info["dm_channel"] = dm.json()["id"] if dm.status_code == 200 else None
