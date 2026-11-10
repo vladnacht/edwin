@@ -52,12 +52,19 @@ async def chat() -> None:
 
 
 async def voice() -> None:
-    from . import outbox, scheduler, tools, watch
+    from . import outbox, resources, scheduler, tools, watch
     from .brain import Brain
     from .channels import imessage
-    from .voice import loop, tts
+    from .voice import hearing, loop, tts
 
     brain = Brain()
+    # Every part has a memory ceiling; this is how each one gives memory back when it reaches it.
+    governor = resources.governor = resources.Governor(resources.worker_meter())
+    governor.manage("assistant", trim=hearing.rest, stop=lambda: hearing.rest(everything=True))
+    governor.manage("cerveau", stop=brain.rest)
+    governor.manage("navigateur", stop=lambda: brain.browser(False))
+    governor.extra = lambda: {"loaded": ", ".join(hearing.loaded()) or "none",
+                              "mode": "awake" if brain.connected or "full" in hearing.loaded() else "standby"}
     channels: dict = {}
     if settings.imessage_enabled and imessage.available() and settings.imessage_chat_id:
         channels["imessage"] = imessage.IMessage(brain)
@@ -101,6 +108,7 @@ async def voice() -> None:
         asyncio.get_running_loop().add_signal_handler(sig, request_stop)
     PID_FILE.write_text(str(os.getpid()))
     reminders = asyncio.create_task(scheduler.run(remind, briefing if channels else None))
+    governing = asyncio.create_task(governor.run())
     listeners = [asyncio.create_task(channel.run()) for channel in channels.values()]
     alerts = asyncio.create_task(watch.run(alert, urgent=urgent if "discord" in channels else None)) if channels else None
     try:
@@ -109,6 +117,7 @@ async def voice() -> None:
         print(f"{settings.assistant_name} s'éteint. À bientôt.")
     finally:
         reminders.cancel()
+        governing.cancel()
         for task in (*listeners, alerts):
             if task:
                 task.cancel()

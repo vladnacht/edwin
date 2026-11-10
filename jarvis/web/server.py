@@ -11,7 +11,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .. import autostart, integrations, permissions, settings_store
+from .. import autostart, integrations, permissions, resources, settings_store
 from ..config import settings
 from ..identity import TAGLINES
 from ..paths import ROOT, WEB_DIST
@@ -29,7 +29,7 @@ EDITABLE = {
     "HEARING", "WHISPER_MODEL", "WHISPER_QUICK_MODEL", "FASTER_WHISPER_MODEL", "FASTER_WHISPER_QUICK_MODEL", "HF_TOKEN",
     "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET",
     "NOTION_CLIENT_ID", "NOTION_CLIENT_SECRET", "VOICE_ENERGY", "IMESSAGE_ENABLED", "IMESSAGE_CHAT_ID", "BRIEFING_TIME", "OWNER_HANDLES",
-    "ALERTS_DEPLOYS", "ALERTS_MAIL", "ALERTS_MEETINGS", "ALERTS_CALLS", "PREFERRED_CHANNEL",
+    "ALERTS_DEPLOYS", "ALERTS_MAIL", "ALERTS_MEETINGS", "ALERTS_CALLS", "PREFERRED_CHANNEL", "RESOURCE_BUDGET_MB", "STANDBY_AFTER",
     "DISCORD_ENABLED", "DISCORD_BOT_TOKEN", "DISCORD_OWNER_ID", "DISCORD_GUILD_ID", "DISCORD_VOICE_CHANNEL_ID",
 }
 PUBLIC = EDITABLE - settings_store.SECRET_KEYS
@@ -375,6 +375,26 @@ async def integrations_disconnect(provider: str) -> dict:
         return {"ok": False, "detail": "Service inconnu."}
     await integrations.disconnect(provider)
     return {"ok": True}
+
+
+# ---------- resources ----------
+
+_meter: resources.Meter | None = None
+
+
+def _resources() -> dict:
+    global _meter
+    if _meter is None:
+        _meter = resources.Meter(root_part="serveur")
+    parts = _meter.measure()
+    awake = "cerveau" in parts
+    return resources.summary(parts, {"mode": "stopped" if not worker.alive() else "awake" if awake else "standby"})
+
+
+@app.get("/api/resources")
+async def resources_now() -> dict:
+    """Memory and CPU of each part of the assistant against its budget, measured now."""
+    return await asyncio.to_thread(_resources)
 
 
 # ---------- worker ----------

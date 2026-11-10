@@ -89,6 +89,8 @@ class Settings:
     github_client_secret: str = ""
     notion_client_id: str = ""
     notion_client_secret: str = ""
+    resource_budget_mb: int = 0  # memory ceiling for the whole assistant, in MB (0 = three tenths of the machine's memory)
+    standby_after: int = 300  # seconds without an exchange before he goes back to standby (speech model and Claude session put down)
     port: int = 8787
     setup_completed: bool = False
 
@@ -139,6 +141,8 @@ class Settings:
         for provider in ("google", "github", "notion"):
             setattr(self, f"{provider}_client_id", v.get(f"{provider.upper()}_CLIENT_ID", ""))
             setattr(self, f"{provider}_client_secret", v.get(f"{provider.upper()}_CLIENT_SECRET", ""))
+        self.resource_budget_mb = max(_int(v.get("RESOURCE_BUDGET_MB")), 0)
+        self.standby_after = max(_int(v.get("STANDBY_AFTER")) or 300, 30)
         self.port = int(v.get("KAIROS_PORT") or 8787)
         self.setup_completed = (v.get("SETUP_COMPLETED") or "false").lower() == "true"
 

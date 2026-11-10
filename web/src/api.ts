@@ -106,8 +106,15 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+export type Resources = {
+  total_mb: number; budget_mb: number; cpu: number; mode: "stopped" | "standby" | "awake";
+  machine: { ram_mb: number; available_mb: number; cores: number };
+  parts: { id: string; label: string; mb: number; budget_mb: number; cpu: number; processes: number; state: "ok" | "tight" | "over" }[];
+};
+
 export const api = {
   state: () => call<Snapshot>("/api/state"),
+  resources: () => call<Resources>("/api/resources"),
   setup: () => call<SetupData>("/api/setup"),
   save: (values: Record<string, string>) =>
     call<{ ok: boolean; detail?: string }>("/api/setup", { method: "POST", body: JSON.stringify({ values }) }),

@@ -168,7 +168,8 @@ async def stop_assistant(args):
 
 
 @tool("end_conversation", "The owner is closing the conversation (« merci, à tout à l'heure », « c'est tout, bonne journée », "
-      "« talk to you later »): say a short goodbye and call this. On a Discord call, you hang up right after your reply.", {})
+      "« talk to you later »): say a short goodbye and call this. On a Discord call, you hang up right after your reply; "
+      "at the Mac, you go back to standby (only listening for your name) until he calls you again.", {})
 async def end_conversation(args):
     global conversation_over
     conversation_over = True
@@ -176,9 +177,21 @@ async def end_conversation(args):
                "if you already have, add nothing at all.")
 
 
+@tool("resource_usage", "What you are using on this machine right now: memory and CPU of each of your parts (voice and "
+      "listening, your Claude session, the browser, a Discord call) against their budgets, and the machine's free memory. "
+      "Use it when the owner asks what you consume, or before starting something heavy.", {})
+async def resource_usage(args):
+    from . import resources
+
+    if resources.governor is None:
+        return _err("The resource governor is not running in this mode.")
+    await resources.governor.check()
+    return _ok(resources.describe(resources.governor.report()))
+
+
 from . import tools_github, tools_google  # noqa: E402  (they only need the SDK and integrations)
 
-ALL_TOOLS = [*tools_google.TOOLS, *tools_github.TOOLS, stop_assistant, end_conversation, remember, forget, set_reminder, list_reminders, cancel_reminder, message_owner, call_owner,
+ALL_TOOLS = [*tools_google.TOOLS, *tools_github.TOOLS, stop_assistant, end_conversation, resource_usage, remember, forget, set_reminder, list_reminders, cancel_reminder, message_owner, call_owner,
              open_app, open_url, list_shortcuts, run_shortcut]
 server = create_sdk_mcp_server(SERVER_NAME, tools=ALL_TOOLS)
 tool_names = [f"mcp__{SERVER_NAME}__{t.name}" for t in ALL_TOOLS]

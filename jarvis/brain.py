@@ -20,7 +20,7 @@ from claude_agent_sdk import (
     TextBlock,
 )
 
-from . import desktop, memory, tools
+from . import desktop, memory, resources, tools
 from .config import DATA, ROOT, settings
 from .identity import NAME_MEANINGS
 
@@ -194,6 +194,12 @@ class Brain:
         self._browser_used = 0.0
         self._browser_lock = asyncio.Lock()
         self._janitor: asyncio.Task | None = None
+        self._used = time.monotonic()  # the last turn, for the idle timer
+        self._connecting = asyncio.Lock()
+
+    @property
+    def connected(self) -> bool:
+        return self._client is not None
 
     def _options(self) -> ClaudeAgentOptions:
         WORKSPACE.mkdir(parents=True, exist_ok=True)
@@ -221,29 +227,43 @@ class Brain:
 
     async def connect(self) -> None:
         """Start the Claude session now, so the first question doesn't pay for it."""
-        if self._client is None:
-            self._client = ClaudeSDKClient(self._options())
-            await self._client.connect()
+        async with self._connecting:  # hearing the name starts it early; the turn that follows must not start a second one
+            if self._client is not None:
+                return
+            client = ClaudeSDKClient(self._options())
+            await client.connect()
+            self._client = client
             log.info("Claude connected via %s", "API key" if self.mode == "key" else "Max login")
             self._browser_on = "playwright" in self._servers  # the CLI started it with the session…
             try:
                 await self.browser(False)  # …and it goes away until the navigateur needs it
             except Exception as e:
                 log.warning("could not stop the browser bridge: %s", e)
-            self._janitor = asyncio.create_task(self._browser_janitor())
+            self._used = time.monotonic()
+            self._janitor = asyncio.create_task(self._janitor_loop())
 
     async def warm_up(self) -> None:
         """Connect and run one tiny turn: the first turn of a session is several seconds slower."""
         await self.ask("[démarrage du système, pas l'utilisateur] Réponds uniquement : prêt.", "système")
 
     async def close(self) -> None:
-        if self._janitor:
+        if self._janitor and self._janitor is not asyncio.current_task():
             self._janitor.cancel()
-            self._janitor = None
+        self._janitor = None
         if self._client:
             await self._client.disconnect()
             self._client = None
         self._browser_on = False
+
+    async def rest(self) -> bool:
+        """Put the Claude session down (its process and the browser with it) when no turn is running. The
+        conversation is kept: the next turn resumes it, a second or two slower than usual. False if busy."""
+        if self._client is None or self._lock.locked():
+            return False
+        async with self._lock:
+            await self.close()
+        log.info("Claude session put down; it resumes on the next request")
+        return True
 
     # ---- the browser, on demand
     #
@@ -276,10 +296,17 @@ class Brain:
             self._browser_on = on
             log.info("browser bridge %s", "started" if on else "stopped")
 
-    async def _browser_janitor(self) -> None:
+    async def _janitor_loop(self) -> None:
+        """Nothing stays up that is not being used: the browser after ten idle minutes, the session itself
+        after `STANDBY_AFTER`."""
         while True:
             await asyncio.sleep(BROWSER_CHECK)
-            if self._browser_on and not self._lock.locked() and time.monotonic() - self._browser_used > BROWSER_IDLE:
+            if self._lock.locked():
+                continue
+            if time.monotonic() - self._used > settings.standby_after:
+                if await self.rest():
+                    return
+            elif self._browser_on and time.monotonic() - self._browser_used > BROWSER_IDLE:
                 try:
                     await self.browser(False)
                 except Exception as e:
@@ -289,6 +316,9 @@ class Brain:
         """Send one user turn; stream reply text to `on_text`; return the full reply."""
         prompt = f"{context_line(channel)}\n{text}"
         async with self._lock:
+            self._used = time.monotonic()
+            if resources.governor and (notes := resources.governor.take_notes()):
+                prompt = "[ressources: " + " ".join(notes) + "]\n" + prompt
             try:
                 return await self._turn(prompt, on_text)
             except AuthFailed as e:
@@ -299,6 +329,8 @@ class Brain:
                 self.mode = "subscription"
                 await self.close()
                 return await self._turn(prompt, on_text)
+            finally:
+                self._used = time.monotonic()  # idle time counts from the end of the turn
 
     async def interrupt(self) -> None:
         """Drop the reply being prepared (the owner spoke over it). The turn then ends by itself with what

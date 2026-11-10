@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, type Snapshot, type Status } from "./api";
+import { api, type Resources, type Snapshot, type Status } from "./api";
 import { Orb } from "./Orb";
 import { Wave } from "./Wave";
 
@@ -34,6 +34,13 @@ export function Hud({ snap, level, onSettings, onIntegrations, refresh }: Props)
   const now = useClock();
   const [shown, setShown] = useState<{ text: string; kind: "heard" | "said" } | null>(null);
   const [feed, setFeed] = useState<{ time: string; label: string }[]>([]);
+  const [usage, setUsage] = useState<Resources | null>(null);
+  useEffect(() => {  // what he uses against what he may use, refreshed while the page is visible
+    const read = () => { if (!document.hidden) api.resources().then(setUsage).catch(() => {}); };
+    read();
+    const timer = setInterval(read, 5000);
+    return () => clearInterval(timer);
+  }, []);
   const lastLabel = useRef("");
   const fade = useRef<number | undefined>(undefined);
 
@@ -83,6 +90,13 @@ export function Hud({ snap, level, onSettings, onIntegrations, refresh }: Props)
         <Readout label="Navigateur web" value={sys?.browser ?? "—"} on={running && sys?.browser !== "non installé"} />
         <Readout label="Oreilles" value={sys?.hearing ?? "—"} on={running} />
         <Readout label="Voix" value={sys?.voice ?? "—"} on={running} />
+        <div className="panel-title" style={{ marginTop: 18 }}>Ressources</div>
+        <Readout label={`Mémoire · ${MODES[usage?.mode ?? "stopped"]}`} on={!!usage && usage.total_mb < usage.budget_mb}
+                 value={usage ? `${mb(usage.total_mb)} sur ${mb(usage.budget_mb)} · processeur ${usage.cpu.toLocaleString("fr-FR")} %` : "—"} />
+        {(usage?.parts ?? []).filter((p) => p.id !== "serveur").map((p) => (
+          <Readout key={p.id} label={p.label} on={p.state === "ok"}
+                   value={p.budget_mb ? `${mb(p.mb)} sur ${mb(p.budget_mb)}` : mb(p.mb)} />
+        ))}
       </aside>
 
       <aside className="panel right">
@@ -138,6 +152,9 @@ export function Hud({ snap, level, onSettings, onIntegrations, refresh }: Props)
     </div>
   );
 }
+
+const MODES = { stopped: "arrêté", standby: "en veille", awake: "éveillé" };
+const mb = (value: number) => (value >= 1024 ? `${(value / 1024).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} Go` : `${Math.round(value)} Mo`);
 
 function Readout({ label, value, on, action }: { label: string; value: string; on: boolean; action?: React.ReactNode }) {
   return (
