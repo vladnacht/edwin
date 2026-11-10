@@ -3,6 +3,8 @@
   "private": true,
   "description": "Node-side runtime pieces of E.D.W.I.N. (browser control for the assistant)",
   "dependencies": {
-    "@playwright/mcp": "^0.0.40"
+    "@discordjs/voice": "^0.19.2",
+    "@playwright/mcp": "^0.0.40",
+    "discord.js": "^14.28.1"
   }
 }

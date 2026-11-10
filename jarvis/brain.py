@@ -299,6 +299,15 @@ class Brain:
                 await self.close()
                 return await self._turn(prompt, on_text)
 
+    async def interrupt(self) -> None:
+        """Drop the reply being prepared (the owner spoke over it). The turn then ends by itself with what
+        was said so far; the session keeps it, so the next thing he says is understood in context."""
+        if self._client is not None and self._lock.locked():
+            try:
+                await self._client.interrupt()
+            except Exception as e:
+                log.warning("could not interrupt the reply: %s", e)
+
     async def _turn(self, prompt: str, on_text: OnText | None) -> str:
         await self.connect()
         await self._client.query(prompt)

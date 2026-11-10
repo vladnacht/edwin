@@ -116,6 +116,7 @@ const ALERTS = [
   { key: "ALERTS_DEPLOYS", label: "Déploiements", detail: "Une exécution GitHub Actions (déploiement, CI) qui vient d'échouer, avec le lien." },
   { key: "ALERTS_MAIL", label: "Mails importants", detail: "Un nouveau mail non lu marqué important dans la boîte principale (expéditeur et objet)." },
   { key: "ALERTS_MEETINGS", label: "Réunions", detail: "Dix minutes avant un événement de l'agenda, avec le lien Meet. Seule alerte envoyée entre 23 h et 7 h." },
+  { key: "ALERTS_CALLS", label: "Appel si cela ne peut pas attendre", detail: "Il lit les nouveaux mails importants et, s'il juge que l'un d'eux ne peut vraiment pas attendre, vous appelle sur Discord pour vous en parler de vive voix (canal Discord actif requis)." },
 ] as const;
 
 function IMessage({ setup }: { setup: SetupData }) {
@@ -210,7 +211,7 @@ const DISCORD_STEPS = [
   <>« Enregistrer et vérifier », puis « Lien d'invitation » : choisissez votre serveur privé et validez. Activez le canal, puis redémarrez l'assistant (■ puis ▶).</>,
 ];
 
-/** Discord through an official bot (never a self-bot): private messages, voice memos, and a one-way call in a voice channel. */
+/** Discord through an official bot (never a self-bot): private messages, voice memos, and live conversations in a voice channel. */
 function Discord({ setup, reload }: { setup: SetupData; reload: () => Promise<void> }) {
   const secret = setup.secrets.DISCORD_BOT_TOKEN;
   const [token, setToken] = useState("");
@@ -278,7 +279,7 @@ function Discord({ setup, reload }: { setup: SetupData; reload: () => Promise<vo
         </span>
       </div>
       <p className="lead" style={{ marginTop: 10 }}>
-        Écrire à l'assistant depuis Discord, en message privé avec son bot (texte et mémos vocaux, réponse écrite et parlée), et recevoir ses messages. Pour une urgence, il peut vous « appeler » : le bot rejoint le salon vocal de votre serveur privé, vous envoie le lien, vous parle quand vous arrivez, puis raccroche ; si vous ne venez pas, il laisse le message en texte et en audio. Il vous parle mais ne vous entend pas encore.
+        Écrire à l'assistant depuis Discord, en message privé avec son bot (texte et mémos vocaux, réponse écrite et parlée), et recevoir ses messages. Pour vous parler de vive voix : entrez dans le salon vocal de votre serveur privé, il vous y rejoint, vous écoute et vous répond ; parlez quand vous voulez, il se tait pour vous écouter, et « à tout à l'heure » met fin à la conversation. Il peut aussi vous « appeler » pour ce qui ne peut pas attendre : il rejoint le salon, vous envoie le lien, vous dit de quoi il s'agit quand vous arrivez et vous en parlez ; si vous ne venez pas, il laisse le message en texte et en audio.
       </p>
       <div className="checks">
         {status?.steps?.map((s) => (

@@ -84,6 +84,9 @@ async def voice() -> None:
         print(f"📣 {text}")
         await box.send(text)
 
+    async def urgent(mails: str) -> None:  # he reads what the new mails are about and calls if one cannot wait
+        await brain.ask(watch.URGENT.format(mails=mails), "veille")
+
     # `edwin stop`, the web page or Ctrl-C: shut down cleanly, once, even if several signals arrive.
     task = asyncio.current_task()
     stopping = False
@@ -99,7 +102,7 @@ async def voice() -> None:
     PID_FILE.write_text(str(os.getpid()))
     reminders = asyncio.create_task(scheduler.run(remind, briefing if channels else None))
     listeners = [asyncio.create_task(channel.run()) for channel in channels.values()]
-    alerts = asyncio.create_task(watch.run(alert)) if channels else None
+    alerts = asyncio.create_task(watch.run(alert, urgent=urgent if "discord" in channels else None)) if channels else None
     try:
         await loop.run(brain)
     except asyncio.CancelledError:

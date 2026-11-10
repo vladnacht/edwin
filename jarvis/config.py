@@ -75,6 +75,7 @@ class Settings:
     alerts_deploys: bool = True  # proactive iMessage alerts (jarvis/watch.py): failed GitHub workflow runs
     alerts_mail: bool = True  # new unread important mail in the primary inbox
     alerts_meetings: bool = True  # an event starting in ten minutes
+    alerts_calls: bool = True  # a new mail he judges cannot wait: he calls on Discord and talks about it
     owner_handles: tuple[str, ...] = ()
     discord_enabled: bool = False
     discord_bot_token: str = ""  # the bot's token from the developer portal (secret, encrypted in the database)
@@ -126,6 +127,7 @@ class Settings:
         self.alerts_deploys = (v.get("ALERTS_DEPLOYS") or "true").lower() != "false"
         self.alerts_mail = (v.get("ALERTS_MAIL") or "true").lower() != "false"
         self.alerts_meetings = (v.get("ALERTS_MEETINGS") or "true").lower() != "false"
+        self.alerts_calls = (v.get("ALERTS_CALLS") or "true").lower() != "false"
         self.owner_handles = tuple(h.strip() for h in v.get("OWNER_HANDLES", "").split(",") if h.strip())
         self.discord_enabled = (v.get("DISCORD_ENABLED") or "false").lower() == "true"
         self.discord_bot_token = v.get("DISCORD_BOT_TOKEN", "")

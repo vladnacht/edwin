@@ -8,9 +8,12 @@ someone it shares a server with, hence the owner's small private server.
 - Voice memo (OGG/Opus) → decoded with PyAV → local Whisper → reply in text plus the assistant's voice: a real
   voice bubble when Discord accepts it from the bot, otherwise an mp3 attachment.
 - A bot cannot ring anyone. A « call » is: the bot joins the voice channel of the private server, sends
-  « Monsieur, je vous appelle » with the channel's link (a push notification on the phone), waits about a minute,
-  reads the message aloud with the assistant's voice when the owner joins, then leaves; if nobody comes, the
-  message is left in the conversation as text and audio. Listening in voice is not part of this (phase 2).
+  « Monsieur, je vous appelle » with the channel's link (a push notification on the phone) and waits about a
+  minute. When the owner joins, the assistant says what it called for and the two of them talk: it hears him
+  and answers aloud, and he can cut in at any moment (discord_live.py). If nobody comes, the message is left
+  in the conversation as text and audio.
+- The owner can start the conversation himself: he enters the voice channel and the assistant joins him.
+- Without Node and its voice modules the call falls back to one way: the message is read aloud, then the bot leaves.
 """
 
 import asyncio
@@ -31,6 +34,7 @@ from discord.http import Route
 
 from ..config import settings
 from ..voice import hearing, tts
+from . import discord_live
 
 log = logging.getLogger("jarvis.discord")
 
@@ -256,6 +260,19 @@ class _Client(discord.Client):
         if self.listen:
             await self.channel.on_message(message)
 
+    async def on_voice_state_update(self, member: discord.Member, before: discord.VoiceState, after: discord.VoiceState) -> None:
+        if self.listen:
+            await self.channel.on_voice_state(member, before, after)
+
+
+def owner_moved(before: int | None, after: int | None, room: int) -> str | None:
+    """« joined » when he enters the voice channel, « left » when he leaves it; None for the rest (muting, other channels)."""
+    if after == room and before != room:
+        return "joined"
+    if before == room and after != room:
+        return "left"
+    return None
+
 
 async def wait_for_member(room: Any, member_id: int, timeout: float, poll: float = 1.0) -> bool:
     """Whether `member_id` shows up in the voice channel within `timeout` seconds."""
@@ -269,7 +286,7 @@ async def wait_for_member(room: Any, member_id: int, timeout: float, poll: float
 
 
 class Discord:
-    """The owner's private conversation with the bot, `message_owner`, and one-way calls in the voice channel."""
+    """The owner's private conversation with the bot, `message_owner`, and live conversations in the voice channel."""
 
     def __init__(self, brain: Any = None, listen: bool = True) -> None:
         self.brain = brain
@@ -277,6 +294,7 @@ class Discord:
         self._bubbles: bool | None = None  # whether Discord accepts voice bubbles from the bot (None: not tried yet)
         self._call_lock = asyncio.Lock()
         self._calls: set[asyncio.Task] = set()
+        self._live: discord_live.LiveCall | None = None  # the conversation going on in the voice channel
 
     @property
     def owner_id(self) -> int:
@@ -396,33 +414,94 @@ class Discord:
         return guild.get_channel(cid) if cid else None
 
     async def call_owner(self, text: str) -> str:
-        """Join the voice channel, notify him with the link, speak when he joins (about a minute), then leave."""
+        """Join the voice channel, notify him with the link, and when he joins (about a minute) tell him and talk
+        with him; without the live voice modules, read the message aloud and leave."""
         async with self._call_lock:
             dm = await self._owner_dm()
-            speech = asyncio.create_task(self._speech(text))
             room = self._voice_channel()
             if room is None:
-                return await self._leave_message(dm, text, speech, "aucun salon vocal trouvé sur votre serveur privé")
+                return await self._leave_message(dm, text, None, "aucun salon vocal trouvé sur votre serveur privé")
             if not load_opus():
-                return await self._leave_message(dm, text, speech, "libopus est introuvable sur le Mac")
+                return await self._leave_message(dm, text, None, "libopus est introuvable sur le Mac")
+            if self.brain is not None and discord_live.unavailable() is None:
+                return await self._call_live(dm, room, text)
+            return await self._call_one_way(dm, room, text)  # no voice modules, or the card's « Appel test » (no brain there)
+
+    async def _call_live(self, dm: Any, room: Any, text: str) -> str:
+        try:
+            call, close = await discord_live.open_call(self.brain, settings.discord_bot_token, room.guild.id, room.id, self.owner_id)
+        except Exception as e:  # noqa: BLE001 — missing permission, encryption handshake, Node failing…
+            log.warning("Discord: could not join %s: %s", room, e)
+            return await self._leave_message(dm, text, None, f"impossible de rejoindre le salon vocal ({e or type(e).__name__})")
+        try:
+            await dm.send(f"{_title()}, je vous appelle : {channel_link(room.guild.id, room.id)}")
+            if await wait_for_member(room, self.owner_id, CALL_WAIT):
+                await asyncio.sleep(JOIN_SETTLE)
+                return await self._converse(call, text)
+        finally:
+            await close()
+        return await self._leave_message(dm, text, None, f"pas de réponse en {CALL_WAIT} secondes")
+
+    async def _converse(self, call: "discord_live.LiveCall", opening: str) -> str:
+        self._live, started = call, time.monotonic()
+        try:
+            await call.converse(opening)
+        finally:
+            self._live = None
+        return f"Conversation terminée sur Discord : {call.turns} échange(s) en {max(1, round((time.monotonic() - started) / 60))} min."
+
+    async def on_voice_state(self, member: Any, before: Any, after: Any) -> None:
+        """He enters the voice channel: join him and listen. He leaves it: hang up."""
+        if member.id != self.owner_id:
+            return
+        room = self._voice_channel()
+        if room is None:
+            return
+        moved = owner_moved(getattr(before.channel, "id", None), getattr(after.channel, "id", None), room.id)
+        if moved == "left" and self._live is not None:
+            self._live.hang_up()
+        elif moved == "joined" and self._live is None and not self._call_lock.locked():
+            self._track(asyncio.create_task(self.join_owner(room)))
+
+    async def join_owner(self, room: Any) -> str:
+        """The owner is in the voice channel and nobody called: join him and talk."""
+        reason = discord_live.unavailable() or (None if load_opus() else "libopus est introuvable sur le Mac")
+        if reason:
+            await (await self._owner_dm()).send(f"Je ne peux pas vous rejoindre dans le salon vocal, {_title()} : {reason}.")
+            return f"Conversation impossible : {reason}."
+        async with self._call_lock:
             try:
-                voice = await room.connect(timeout=30, reconnect=False, self_deaf=True)
-            except Exception as e:  # noqa: BLE001 — missing permission, encryption handshake…
+                call, close = await discord_live.open_call(self.brain, settings.discord_bot_token, room.guild.id, room.id, self.owner_id)
+            except Exception as e:  # noqa: BLE001
                 log.warning("Discord: could not join %s: %s", room, e)
-                return await self._leave_message(dm, text, speech, f"impossible de rejoindre le salon vocal ({e or type(e).__name__})")
+                await (await self._owner_dm()).send(f"Je n'ai pas pu vous rejoindre dans le salon vocal, {_title()} : {e or type(e).__name__}.")
+                return f"Conversation impossible : {e}."
             try:
-                await dm.send(f"{_title()}, je vous appelle : {channel_link(room.guild.id, room.id)}")
-                joined = await wait_for_member(room, self.owner_id, CALL_WAIT)
-                audio = await speech
-                if joined and audio:
-                    await asyncio.sleep(JOIN_SETTLE)
-                    await self._play(voice, audio)
-                    await asyncio.sleep(HANG_UP)
-                    return f"Appel passé : {_title()} a rejoint le salon et a entendu le message."
+                await asyncio.sleep(JOIN_SETTLE)
+                return await self._converse(call, f"Je vous écoute, {_title()}.")
             finally:
-                await voice.disconnect(force=True)
-            return await self._leave_message(dm, text, speech, f"pas de réponse en {CALL_WAIT} secondes" if not joined
-                                             else "la voix n'a pas pu être générée")
+                await close()
+
+    async def _call_one_way(self, dm: Any, room: Any, text: str) -> str:
+        speech = asyncio.create_task(self._speech(text))
+        try:
+            voice = await room.connect(timeout=30, reconnect=False, self_deaf=True)
+        except Exception as e:  # noqa: BLE001 — missing permission, encryption handshake…
+            log.warning("Discord: could not join %s: %s", room, e)
+            return await self._leave_message(dm, text, speech, f"impossible de rejoindre le salon vocal ({e or type(e).__name__})")
+        try:
+            await dm.send(f"{_title()}, je vous appelle : {channel_link(room.guild.id, room.id)}")
+            joined = await wait_for_member(room, self.owner_id, CALL_WAIT)
+            audio = await speech
+            if joined and audio:
+                await asyncio.sleep(JOIN_SETTLE)
+                await self._play(voice, audio)
+                await asyncio.sleep(HANG_UP)
+                return f"Appel passé : {_title()} a rejoint le salon et a entendu le message."
+        finally:
+            await voice.disconnect(force=True)
+        return await self._leave_message(dm, text, speech, f"pas de réponse en {CALL_WAIT} secondes" if not joined
+                                         else "la voix n'a pas pu être générée")
 
     async def _play(self, voice: Any, audio: bytes) -> None:
         pcm = SILENCE + await asyncio.to_thread(pcm48, audio)
@@ -431,13 +510,12 @@ class Discord:
         voice.play(discord.PCMAudio(io.BytesIO(pcm)), after=lambda error: loop.call_soon_threadsafe(done.set))
         await asyncio.wait_for(done.wait(), len(pcm) / (PCM_RATE * 4) + 15)
 
-    async def _leave_message(self, dm: Any, text: str, speech: asyncio.Task, reason: str) -> str:
-        how = await self.deliver(dm, text, voice=True, audio=await speech)
+    async def _leave_message(self, dm: Any, text: str, speech: asyncio.Task | None, reason: str) -> str:
+        how = await self.deliver(dm, text, voice=True, audio=await speech if speech else None)
         return f"Appel sans réponse ({reason}) : message laissé sur Discord en texte" + (f" et en audio ({how})." if how else ".")
 
-    def call_in_background(self, text: str) -> str:
-        """For the brain's tool: a call lasts up to a minute and a half, the conversation must not wait for it."""
-        task = asyncio.create_task(self.call_owner(text))
+    def _track(self, task: asyncio.Task) -> None:
+        """Keep a background call alive until it ends, and log how it went."""
         self._calls.add(task)
 
         def finished(t: asyncio.Task) -> None:
@@ -446,8 +524,16 @@ class Discord:
                 log.info("Discord call: %s", t.exception() or t.result())
 
         task.add_done_callback(finished)
+
+    def call_in_background(self, text: str) -> str:
+        """For the brain's tool: a call lasts minutes, the conversation that asked for it must not wait for it."""
+        self._track(asyncio.create_task(self.call_owner(text)))
+        if discord_live.unavailable() is None:
+            return (f"Appel lancé sur Discord : il reçoit une notification avec le lien du salon vocal ; j'attends {CALL_WAIT} secondes. "
+                    "S'il rejoint, je lui dis le message puis la conversation continue de vive voix (canal « appel discord ») ; "
+                    "sinon je le laisse en texte et en audio.")
         return (f"Appel lancé sur Discord : il reçoit une notification avec le lien du salon vocal ; j'attends {CALL_WAIT} secondes, "
-                "je lui lis le message s'il rejoint, sinon je le laisse en texte et en audio.")
+                "je lui lis le message s'il rejoint (sans pouvoir l'entendre), sinon je le laisse en texte et en audio.")
 
 
 @asynccontextmanager

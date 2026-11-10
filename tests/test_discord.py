@@ -322,6 +322,7 @@ def calling(bot, monkeypatch):
 
     monkeypatch.setattr(bot, "_owner_dm", owner_dm)
     monkeypatch.setattr(chan, "load_opus", lambda: "test")
+    monkeypatch.setattr(chan.discord_live, "unavailable", lambda: "Node.js est introuvable")  # the one-way call, as before
     monkeypatch.setattr(chan, "pcm48", lambda audio: b"\0" * 3840)
     monkeypatch.setattr(chan, "CALL_WAIT", 0.05)
     monkeypatch.setattr(chan, "JOIN_SETTLE", 0)

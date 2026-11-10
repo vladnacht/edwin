@@ -87,7 +87,8 @@ class LiveTranscript:
         return self.text, self.language
 
 
-async def _listen(mic: Mic, start_timeout: float, claps: bool = False, expect_address: bool = False) -> tuple[str, str] | str | None:
+async def _listen(mic: Mic, start_timeout: float, claps: bool = False, expect_address: bool = False,
+                  end_silence: float = 0.6) -> tuple[str, str] | str | None:
     """Record one utterance, transcribing it live; return (text, language), or CLAP after two claps."""
     live = LiveTranscript(expect_address)
     voiced_until = 0
@@ -99,7 +100,7 @@ async def _listen(mic: Mic, start_timeout: float, claps: bool = False, expect_ad
         tail = audio[-1280:].astype(np.float32)
         events.level(float(np.sqrt(np.mean(tail * tail)) / 4000))
 
-    audio = await record_utterance(mic, start_timeout=start_timeout, on_progress=on_progress, claps=claps)
+    audio = await record_utterance(mic, start_timeout=start_timeout, end_silence=end_silence, on_progress=on_progress, claps=claps)
     if audio is None or audio is CLAP:
         return audio
     return await live.final(audio, voiced_until or len(audio))
