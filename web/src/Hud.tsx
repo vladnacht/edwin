@@ -95,7 +95,7 @@ export function Hud({ snap, level, onSettings, onIntegrations, refresh }: Props)
             on={i.connected}
             action={
               i.connected ? null
-              : i.id === "imessage" ? <button className="mini" onClick={onIntegrations}>Configurer</button>
+              : i.id === "imessage" || i.id === "discord" ? <button className="mini" onClick={onIntegrations}>Configurer</button>
               : i.configured ? <a className="mini" href={`/oauth/${i.id}/start`}>Connecter</a>
               : <button className="mini" onClick={onIntegrations}>Configurer</button>
             }

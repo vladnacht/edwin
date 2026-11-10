@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, type Autostart as AutostartData, type IMessageStatus, type PermissionsData, type Provider, type Result, type SetupData } from "./api";
+import { api, type Autostart as AutostartData, type DiscordStatus, type IMessageStatus, type PermissionsData, type Provider, type Result, type SetupData } from "./api";
 
 export interface Notice {
   kind: "ok" | "bad";
@@ -107,6 +107,7 @@ export function ConnectionsPanel({ notice }: { notice?: Notice | null }) {
         );
       })}
       {setup && <IMessage setup={setup} />}
+      {setup && <Discord setup={setup} reload={load} />}
     </>
   );
 }
@@ -197,6 +198,138 @@ function IMessage({ setup }: { setup: SetupData }) {
       </div>
       <ResultLineLocal r={result} />
       <div className="hint" style={{ marginTop: 10 }}>Après avoir accordé l'accès au disque, redémarrez l'assistant (■ puis ▶ sur la page principale) pour qu'il voie vos messages.</div>
+    </div>
+  );
+}
+
+const DISCORD_STEPS = [
+  <>Sur <a href="https://discord.com/developers/applications" target="_blank" rel="noreferrer" style={{ color: "var(--cyan)" }}>discord.com/developers/applications</a>, connecté avec <b>votre</b> compte : « New Application », nommée comme l'assistant.</>,
+  <>Onglet « Bot » : « Reset Token », copiez le jeton et collez-le ci-dessous (il est enregistré chiffré). Laissez « Message Content Intent » désactivé : il n'est pas nécessaire pour les messages privés.</>,
+  <>Dans l'app Discord : « + » → « Créer un serveur » → « Pour moi et mes amis ». C'est votre serveur privé avec le bot ; il a déjà un salon vocal.</>,
+  <>Réglages Discord → Avancés → « Mode développeur », puis clic droit sur votre nom → « Copier l'identifiant de l'utilisateur » : c'est votre identifiant ci-dessous.</>,
+  <>« Enregistrer et vérifier », puis « Lien d'invitation » : choisissez votre serveur privé et validez. Activez le canal, puis redémarrez l'assistant (■ puis ▶).</>,
+];
+
+/** Discord through an official bot (never a self-bot): private messages, voice memos, and a one-way call in a voice channel. */
+function Discord({ setup, reload }: { setup: SetupData; reload: () => Promise<void> }) {
+  const secret = setup.secrets.DISCORD_BOT_TOKEN;
+  const [token, setToken] = useState("");
+  const [owner, setOwner] = useState(setup.values.DISCORD_OWNER_ID || "");
+  const [guild, setGuild] = useState(setup.values.DISCORD_GUILD_ID || "");
+  const [room, setRoom] = useState(setup.values.DISCORD_VOICE_CHANNEL_ID || "");
+  const [preferred, setPreferred] = useState(setup.values.PREFERRED_CHANNEL || "imessage");
+  const [enabled, setEnabled] = useState(setup.values.DISCORD_ENABLED === "true");
+  const [status, setStatus] = useState<DiscordStatus | null>(null);
+  const [result, setResult] = useState<Result | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const refresh = (fresh = true) => api.discordStatus(fresh).then(setStatus);
+  useEffect(() => { refresh(false); }, []);
+
+  const run = async (name: string, fn: () => Promise<Result | void>) => {
+    setBusy(name); setResult(null);
+    try {
+      const r = await fn();
+      if (r) setResult(r);
+      await refresh();
+    } catch (e) {
+      setResult({ ok: false, detail: String(e) });
+    } finally { setBusy(null); }
+  };
+
+  const save = () => run("save", async () => {
+    const values: Record<string, string> = {
+      DISCORD_OWNER_ID: owner.trim(), DISCORD_GUILD_ID: guild.trim(), DISCORD_VOICE_CHANNEL_ID: room.trim(), PREFERRED_CHANNEL: preferred,
+    };
+    if (token.trim()) values.DISCORD_BOT_TOKEN = token.trim();
+    const r = await api.save(values);
+    if (!r.ok) return { ok: false, detail: r.detail || "Enregistrement refusé." };
+    setToken("");
+    await reload();
+  });
+
+  const toggle = async () => {
+    const on = !enabled;
+    setEnabled(on);
+    await api.save({ DISCORD_ENABLED: on ? "true" : "false" });
+    await refresh();
+  };
+
+  const choosePreferred = async (value: string) => {
+    setPreferred(value);
+    await api.save({ PREFERRED_CHANNEL: value });
+  };
+
+  const ready = !!status?.steps?.length && status.steps.every((s) => s.ok);
+  const canMessage = !!status?.steps?.find((s) => s.id === "dm")?.ok;
+
+  return (
+    <div className="card" style={{ marginBottom: 16 }}>
+      <div className="row" style={{ justifyContent: "space-between" }}>
+        <h1 style={{ margin: 0 }}>Discord</h1>
+        <span className={`result ${status?.connected ? "ok" : ""}`} style={{ margin: 0 }}>
+          {status ? (status.connected ? `✓ Connecté — ${status.account}` : status.detail) : "Vérification…"}
+        </span>
+      </div>
+      <p className="lead" style={{ marginTop: 10 }}>
+        Écrire à l'assistant depuis Discord, en message privé avec son bot (texte et mémos vocaux, réponse écrite et parlée), et recevoir ses messages. Pour une urgence, il peut vous « appeler » : le bot rejoint le salon vocal de votre serveur privé, vous envoie le lien, vous parle quand vous arrivez, puis raccroche ; si vous ne venez pas, il laisse le message en texte et en audio. Il vous parle mais ne vous entend pas encore.
+      </p>
+      <div className="checks">
+        {status?.steps?.map((s) => (
+          <div key={s.id} className="check" style={{ alignItems: "center" }}>
+            <span>{s.label}</span>
+            <span className="row" style={{ justifyContent: "flex-end", flexWrap: "nowrap" }}>
+              <small style={{ color: s.ok ? "var(--ok)" : "var(--bad)" }}>{s.ok ? "✓" : "✗"} {s.detail}</small>
+              {!s.ok && s.id === "guild" && status.invite_url && <a className="btn small" href={status.invite_url} target="_blank" rel="noreferrer">Inviter</a>}
+            </span>
+          </div>
+        ))}
+      </div>
+      <label>Jeton du bot (portail développeur → Bot → Reset Token)</label>
+      <input type="password" value={token} autoComplete="off" onChange={(e) => setToken(e.target.value)}
+             placeholder={secret?.set ? `Enregistré (${secret.hint}) — laisser vide pour garder` : "Collez le jeton ici"} />
+      <label>Votre identifiant Discord (mode développeur → clic droit sur votre nom → Copier l'identifiant)</label>
+      <input type="text" inputMode="numeric" value={owner} onChange={(e) => setOwner(e.target.value)} placeholder="123456789012345678" />
+      <label>Où vous écrire (rappels, point du matin, alertes, messages de l'assistant)</label>
+      <select value={preferred} onChange={(e) => choosePreferred(e.target.value)}>
+        <option value="imessage">iMessage (Discord si iMessage n'est pas configuré)</option>
+        <option value="discord">Discord (iMessage si Discord n'est pas configuré)</option>
+        <option value="both">Les deux</option>
+      </select>
+      <div className="checks" style={{ marginTop: 14 }}>
+        <div className="check" style={{ alignItems: "center" }}>
+          <span>
+            Canal Discord actif
+            <div className="hint" style={{ marginTop: 2 }}>L'assistant se connecte avec le bot au démarrage et ne répond qu'à vos messages privés.</div>
+          </span>
+          <button type="button" role="switch" aria-checked={enabled} aria-label="Canal Discord actif"
+                  className={`switch ${enabled ? "on" : ""}`} onClick={toggle}>
+            <span className="knob" />
+          </button>
+        </div>
+      </div>
+      <details>
+        <summary>Réglages avancés — serveur et salon vocal (trouvés automatiquement)</summary>
+        <label>Identifiant du serveur privé (vide : le seul serveur du bot)</label>
+        <input type="text" inputMode="numeric" value={guild} onChange={(e) => setGuild(e.target.value)} />
+        <label>Identifiant du salon vocal des appels (vide : le premier salon vocal du serveur)</label>
+        <input type="text" inputMode="numeric" value={room} onChange={(e) => setRoom(e.target.value)} />
+      </details>
+      <details open={!status?.configured}>
+        <summary>Créer le bot — à faire une fois, par vous</summary>
+        <ol className="hint" style={{ margin: "8px 0 0 18px", padding: 0 }}>{DISCORD_STEPS.map((s, i) => <li key={i} style={{ marginBottom: 4 }}>{s}</li>)}</ol>
+        <div className="hint" style={{ marginTop: 6 }}>Jamais votre propre compte ni un second compte utilisateur : automatiser un compte utilisateur (« self-bot ») est interdit par Discord.</div>
+      </details>
+      <div className="row" style={{ marginTop: 12 }}>
+        <button className="btn primary" disabled={!!busy} onClick={save}>{busy === "save" ? "Vérification…" : "Enregistrer et vérifier"}</button>
+        {status?.invite_url
+          ? <a className="btn" href={status.invite_url} target="_blank" rel="noreferrer">Lien d'invitation</a>
+          : <button className="btn" disabled title="Enregistrez d'abord le jeton du bot">Lien d'invitation</button>}
+        <button className="btn" disabled={!!busy || !canMessage} onClick={() => run("test", api.discordTest)}>{busy === "test" ? "Envoi…" : "Message test"}</button>
+        <button className="btn" disabled={!!busy || !ready} onClick={() => run("call", api.discordCall)}>{busy === "call" ? "Appel en cours…" : "Appel test"}</button>
+      </div>
+      {busy === "call" && <div className="hint" style={{ marginTop: 8 }}>Touchez la notification « je vous appelle » sur votre iPhone, puis « Rejoindre le vocal » : le bot attend une minute.</div>}
+      <ResultLineLocal r={result} />
+      <div className="hint" style={{ marginTop: 10 }}>Après avoir activé le canal ou changé le jeton, redémarrez l'assistant (■ puis ▶ sur la page principale) pour qu'il se connecte.</div>
     </div>
   );
 }
