@@ -152,7 +152,8 @@ def connected_services() -> str:
     if settings.imessage_enabled and settings.imessage_chat_id:
         lines.append("- iMessage: the owner's phone (message_owner)")
     if settings.discord_enabled and settings.discord_bot_token and settings.discord_owner_id:
-        lines.append("- Discord: private messages with the owner (message_owner) and one-way voice calls (call_owner, emergencies only)")
+        lines.append("- Discord: private messages with the owner (message_owner) and live conversations in the voice channel "
+                     "(call_owner: when he asks for a call, or for what cannot wait)")
     return "\n".join(lines) or "(none yet — the owner can connect Google, GitHub and Notion in Réglages → Connexions)"
 
 
