@@ -206,7 +206,7 @@ const DISCORD_STEPS = [
   <>Sur <a href="https://discord.com/developers/applications" target="_blank" rel="noreferrer" style={{ color: "var(--cyan)" }}>discord.com/developers/applications</a>, connecté avec <b>votre</b> compte : « New Application », nommée comme l'assistant.</>,
   <>Onglet « Bot » : « Reset Token », copiez le jeton et collez-le ci-dessous (il est enregistré chiffré). Laissez « Message Content Intent » désactivé : il n'est pas nécessaire pour les messages privés.</>,
   <>Dans l'app Discord : « + » → « Créer un serveur » → « Pour moi et mes amis ». C'est votre serveur privé avec le bot ; il a déjà un salon vocal.</>,
-  <>Réglages Discord → Avancés → « Mode développeur », puis clic droit sur votre nom → « Copier l'identifiant de l'utilisateur » : c'est votre identifiant ci-dessous.</>,
+  <>Réglages Discord → Avancés → « Mode développeur », puis clic droit sur <b>votre</b> compte, celui qui recevra les messages (dans la liste des messages privés si vous êtes connecté avec un autre) → « Copier l'identifiant de l'utilisateur » : c'est votre identifiant ci-dessous.</>,
   <>« Enregistrer et vérifier », puis « Lien d'invitation » : choisissez votre serveur privé et validez. Activez le canal, puis redémarrez l'assistant (■ puis ▶).</>,
 ];
 
@@ -224,6 +224,13 @@ function Discord({ setup, reload }: { setup: SetupData; reload: () => Promise<vo
   const [busy, setBusy] = useState<string | null>(null);
   const refresh = (fresh = true) => api.discordStatus(fresh).then(setStatus);
   useEffect(() => { refresh(false); }, []);
+  const pending = !status?.steps?.length || !status.steps.every((s) => s.ok);
+  useEffect(() => {  // back from the Discord tab (invitation, portal): check again by itself
+    if (!pending) return;
+    const again = () => { refresh(); };
+    window.addEventListener("focus", again);
+    return () => window.removeEventListener("focus", again);
+  }, [pending]);
 
   const run = async (name: string, fn: () => Promise<Result | void>) => {
     setBusy(name); setResult(null);
@@ -287,7 +294,7 @@ function Discord({ setup, reload }: { setup: SetupData; reload: () => Promise<vo
       <label>Jeton du bot (portail développeur → Bot → Reset Token)</label>
       <input type="password" value={token} autoComplete="off" onChange={(e) => setToken(e.target.value)}
              placeholder={secret?.set ? `Enregistré (${secret.hint}) — laisser vide pour garder` : "Collez le jeton ici"} />
-      <label>Votre identifiant Discord (mode développeur → clic droit sur votre nom → Copier l'identifiant)</label>
+      <label>Votre identifiant Discord, celui du compte qui reçoit les messages — pas celui du bot (mode développeur → clic droit sur ce compte → Copier l'identifiant de l'utilisateur)</label>
       <input type="text" inputMode="numeric" value={owner} onChange={(e) => setOwner(e.target.value)} placeholder="123456789012345678" />
       <label>Où vous écrire (rappels, point du matin, alertes, messages de l'assistant)</label>
       <select value={preferred} onChange={(e) => choosePreferred(e.target.value)}>
