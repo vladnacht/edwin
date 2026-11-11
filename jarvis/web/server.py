@@ -86,13 +86,18 @@ async def permission_status(request: bool = False) -> list[dict]:
     return result
 
 
+def basics() -> dict:
+    """What the home page needs to draw itself, known at once (no probe, no network)."""
+    return {"configured": settings.setup_completed, "worker": worker.status(), "assistant": settings.assistant_name,
+            "owner_title": settings.owner_title, **live, "transcript": list(transcript),
+            "tagline": TAGLINES.get(settings.assistant_name.upper(), "")}
+
+
 async def snapshot() -> dict:
     imessage = await checks.imessage_status()
     discord = await checks.discord_summary()
     perms = await permission_status()
-    return {"configured": settings.setup_completed, "worker": worker.status(), "assistant": settings.assistant_name,
-            "owner_title": settings.owner_title, **live, "transcript": list(transcript),
-            "tagline": TAGLINES.get(settings.assistant_name.upper(), ""),
+    return {**basics(),
             "permissions": perms, "responsible_app": permissions.responsible_app(), "os": permissions.SYSTEM,
             "integrations": [{"id": i["id"], "label": i["label"], "configured": i["configured"], "connected": i["connected"],
                               "account": i["account"]} for i in integrations.status()]
@@ -150,11 +155,14 @@ async def event(ev: Event) -> dict:
 async def ws(socket: WebSocket) -> None:
     await socket.accept()
     sockets.add(socket)
-    await socket.send_json({"kind": "snapshot", **(await snapshot())})
+    # The basics at once, so the home page shows immediately; the checks that take seconds after a start
+    # (system permissions, iMessage, Discord) follow when they are done.
     try:
+        await socket.send_json({"kind": "snapshot", **basics()})
+        await socket.send_json({"kind": "snapshot", **(await snapshot())})
         while True:
             await socket.receive_text()
-    except WebSocketDisconnect:
+    except (WebSocketDisconnect, RuntimeError):  # the page went away, possibly while the checks were running
         sockets.discard(socket)
 
 
