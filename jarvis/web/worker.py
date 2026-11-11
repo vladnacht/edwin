@@ -19,7 +19,7 @@ class Worker:
     def start(self) -> bool:
         if self.alive():
             return False
-        env = {**os.environ, "KAIROS_PORT": str(self.port)}
+        env = {**os.environ, "KAIROS_PORT": str(self.port), "EDWIN_SERVER_PID": str(os.getpid())}
         self._proc = subprocess.Popen([sys.executable, "-m", "jarvis", "voice"], cwd=ROOT, env=env)
         return True
 
