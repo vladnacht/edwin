@@ -20,7 +20,7 @@ from claude_agent_sdk import (
     TextBlock,
 )
 
-from . import desktop, memory, tools
+from . import desktop, memory, resources, tools
 from .config import DATA, ROOT, settings
 from .identity import NAME_MEANINGS
 
@@ -99,17 +99,44 @@ def specialists() -> dict[str, AgentDefinition]:
             effort="medium",
         ),
         "ordinateur": AgentDefinition(
-            description="Agir dans une application native du Mac (hors navigateur) : écrire dans une app, cliquer sur ses boutons, "
-                        "utiliser ses menus, déposer ou envoyer un fichier, lire ce qui est à l'écran.",
-            prompt=f"Tu es les mains et les yeux sur l'ordinateur. {common} Méthode : activate(application) → screenshot → repère "
-                   "précisément l'élément → click / type_text / press_keys → screenshot pour vérifier, et recommence si besoin. "
-                   "Les coordonnées sont celles de la dernière capture. Avant toute action irréversible (envoyer, supprimer, payer), "
-                   "arrête-toi et demande confirmation.",
+            description="Agir sur le Mac lui-même comme une personne assise devant : n'importe quelle application (Claude, Discord, "
+                        "Finder, Notes, Réglages…), sur n'importe lequel des écrans — regarder, lire une fenêtre, cliquer, survoler, "
+                        "faire défiler, glisser-déposer, taper, raccourcis, menus, presse-papiers.",
+            prompt=f"Tu es les mains et les yeux sur l'ordinateur ; tu t'en sers comme une personne. {common} "
+                   "Regarder : `windows` dit quelles fenêtres sont ouvertes et sur quel écran ; `activate` met une application "
+                   "(et une de ses fenêtres) devant ; `ui_elements` liste les boutons, champs et liens de la fenêtre avec un numéro "
+                   "— c'est le moyen le plus sûr de trouver une cible, à préférer à la capture ; `ui_read` lit tout le texte d'une "
+                   "fenêtre sans la faire défiler ; `screenshot` montre un écran (celui de la fenêtre active, ou `screen` pour un "
+                   "autre) et `zoom` grossit un détail illisible. "
+                   "Agir : `ui_click` sur un numéro quand l'élément est listé, sinon `click` aux coordonnées de la DERNIÈRE capture ; "
+                   "`move` pour survoler ; `scroll` sur le contenu à faire défiler (il dit quand rien n'a bougé) ; `drag` ; "
+                   "`type_text` après avoir cliqué dans le champ ; `press_keys` ; `menu` pour la barre de menus ; "
+                   "`clipboard_write` puis cmd+v pour un long texte, cmd+c puis `clipboard_read` pour récupérer une sélection ; "
+                   "`wait` quand une page charge. "
+                   "Méthode : une action à la fois, puis constate son effet (`ui_elements`, `ui_read` ou capture) avant la "
+                   "suivante ; si rien n'a changé, ne répète pas la même action : cherche pourquoi (mauvaise fenêtre devant, "
+                   "mauvais écran, élément hors champ, fenêtre de dialogue ouverte). Une application Electron ou Chrome ne livre "
+                   "ses éléments que lorsqu'elle est devant : `activate` d'abord. "
+                   "Limites : avant toute action irréversible (envoyer, supprimer, payer, publier, valider un formulaire), "
+                   "arrête-toi et demande confirmation, sauf si la demande l'ordonne expressément. Ne tape jamais de mot de "
+                   "passe, de code de carte ni de code de validation : dis au propriétaire de le faire. Ne ferme pas et ne "
+                   "modifie pas ce que tu n'as pas ouvert toi-même sans qu'on te le demande. Ne devine jamais un résultat : "
+                   "constate-le.",
             tools=[*desktop.tool_names, "Read"],
             model=settings.model_navigator,
             effort="medium",
         ),
     }
+
+
+def keep_in_foreground(tool_input: dict) -> dict:
+    """The PreToolUse answer for a delegation. The model sometimes starts a specialist in the background:
+    the turn then ends on « il s'en occupe » and the specialist's result never reaches the owner (seen on a
+    real mission). A delegation always runs in the foreground: its result is part of the same reply."""
+    if not tool_input.get("run_in_background"):
+        return {}
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
+                                   "updatedInput": {**tool_input, "run_in_background": False}}}
 
 
 def connected_services() -> str:
@@ -125,7 +152,8 @@ def connected_services() -> str:
     if settings.imessage_enabled and settings.imessage_chat_id:
         lines.append("- iMessage: the owner's phone (message_owner)")
     if settings.discord_enabled and settings.discord_bot_token and settings.discord_owner_id:
-        lines.append("- Discord: private messages with the owner (message_owner) and one-way voice calls (call_owner, emergencies only)")
+        lines.append("- Discord: private messages with the owner (message_owner) and live conversations in the voice channel "
+                     "(call_owner: when he asks for a call, or for what cannot wait)")
     return "\n".join(lines) or "(none yet — the owner can connect Google, GitHub and Notion in Réglages → Connexions)"
 
 
@@ -166,6 +194,12 @@ class Brain:
         self._browser_used = 0.0
         self._browser_lock = asyncio.Lock()
         self._janitor: asyncio.Task | None = None
+        self._used = time.monotonic()  # the last turn, for the idle timer
+        self._connecting = asyncio.Lock()
+
+    @property
+    def connected(self) -> bool:
+        return self._client is not None
 
     def _options(self) -> ClaudeAgentOptions:
         WORKSPACE.mkdir(parents=True, exist_ok=True)
@@ -193,29 +227,43 @@ class Brain:
 
     async def connect(self) -> None:
         """Start the Claude session now, so the first question doesn't pay for it."""
-        if self._client is None:
-            self._client = ClaudeSDKClient(self._options())
-            await self._client.connect()
+        async with self._connecting:  # hearing the name starts it early; the turn that follows must not start a second one
+            if self._client is not None:
+                return
+            client = ClaudeSDKClient(self._options())
+            await client.connect()
+            self._client = client
             log.info("Claude connected via %s", "API key" if self.mode == "key" else "Max login")
             self._browser_on = "playwright" in self._servers  # the CLI started it with the session…
             try:
                 await self.browser(False)  # …and it goes away until the navigateur needs it
             except Exception as e:
                 log.warning("could not stop the browser bridge: %s", e)
-            self._janitor = asyncio.create_task(self._browser_janitor())
+            self._used = time.monotonic()
+            self._janitor = asyncio.create_task(self._janitor_loop())
 
     async def warm_up(self) -> None:
         """Connect and run one tiny turn: the first turn of a session is several seconds slower."""
         await self.ask("[démarrage du système, pas l'utilisateur] Réponds uniquement : prêt.", "système")
 
     async def close(self) -> None:
-        if self._janitor:
+        if self._janitor and self._janitor is not asyncio.current_task():
             self._janitor.cancel()
-            self._janitor = None
+        self._janitor = None
         if self._client:
             await self._client.disconnect()
             self._client = None
         self._browser_on = False
+
+    async def rest(self) -> bool:
+        """Put the Claude session down (its process and the browser with it) when no turn is running. The
+        conversation is kept: the next turn resumes it, a second or two slower than usual. False if busy."""
+        if self._client is None or self._lock.locked():
+            return False
+        async with self._lock:
+            await self.close()
+        log.info("Claude session put down; it resumes on the next request")
+        return True
 
     # ---- the browser, on demand
     #
@@ -226,14 +274,14 @@ class Brain:
     # and it is stopped again, Chrome with it.
 
     async def _before_tool(self, data: dict, tool_use_id: str | None, context: dict) -> dict:
-        name = data.get("tool_name", "")
-        if name in ("Agent", "Task") and (data.get("tool_input") or {}).get("subagent_type") != "navigateur":
-            return {}
-        try:
-            await self.browser(True)
-        except Exception as e:
-            log.warning("could not start the browser bridge: %s", e)
-        return {}
+        name, tool_input = data.get("tool_name", ""), data.get("tool_input") or {}
+        delegation = name in ("Agent", "Task")
+        if not delegation or tool_input.get("subagent_type") == "navigateur":
+            try:
+                await self.browser(True)
+            except Exception as e:
+                log.warning("could not start the browser bridge: %s", e)
+        return keep_in_foreground(tool_input) if delegation else {}
 
     async def browser(self, on: bool) -> None:
         """Start or stop the Playwright bridge inside the running session."""
@@ -248,10 +296,17 @@ class Brain:
             self._browser_on = on
             log.info("browser bridge %s", "started" if on else "stopped")
 
-    async def _browser_janitor(self) -> None:
+    async def _janitor_loop(self) -> None:
+        """Nothing stays up that is not being used: the browser after ten idle minutes, the session itself
+        after `STANDBY_AFTER`."""
         while True:
             await asyncio.sleep(BROWSER_CHECK)
-            if self._browser_on and not self._lock.locked() and time.monotonic() - self._browser_used > BROWSER_IDLE:
+            if self._lock.locked():
+                continue
+            if time.monotonic() - self._used > settings.standby_after:
+                if await self.rest():
+                    return
+            elif self._browser_on and time.monotonic() - self._browser_used > BROWSER_IDLE:
                 try:
                     await self.browser(False)
                 except Exception as e:
@@ -261,6 +316,9 @@ class Brain:
         """Send one user turn; stream reply text to `on_text`; return the full reply."""
         prompt = f"{context_line(channel)}\n{text}"
         async with self._lock:
+            self._used = time.monotonic()
+            if resources.governor and (notes := resources.governor.take_notes()):
+                prompt = "[ressources: " + " ".join(notes) + "]\n" + prompt
             try:
                 return await self._turn(prompt, on_text)
             except AuthFailed as e:
@@ -271,6 +329,17 @@ class Brain:
                 self.mode = "subscription"
                 await self.close()
                 return await self._turn(prompt, on_text)
+            finally:
+                self._used = time.monotonic()  # idle time counts from the end of the turn
+
+    async def interrupt(self) -> None:
+        """Drop the reply being prepared (the owner spoke over it). The turn then ends by itself with what
+        was said so far; the session keeps it, so the next thing he says is understood in context."""
+        if self._client is not None and self._lock.locked():
+            try:
+                await self._client.interrupt()
+            except Exception as e:
+                log.warning("could not interrupt the reply: %s", e)
 
     async def _turn(self, prompt: str, on_text: OnText | None) -> str:
         await self.connect()

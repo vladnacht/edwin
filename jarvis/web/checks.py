@@ -322,6 +322,7 @@ async def discord_status(fresh: bool = False) -> dict:
     from ..channels import discord
 
     opus = await asyncio.to_thread(discord.load_opus)
+    live = discord.discord_live.unavailable()
     token, owner = settings.discord_bot_token, settings.discord_owner_id
     info: dict = {}
     error = ""
@@ -373,8 +374,10 @@ async def discord_status(fresh: bool = False) -> dict:
          "detail": (f"🔊 {room['name']}" + (f" (premier de {info['voice_channels']})" if info["voice_channels"] > 1 and not settings.discord_voice_channel_id else ""))
          if room else ("créez un salon vocal sur le serveur" if guild else "—")},
         {"id": "opus", "label": "libopus présent", "ok": bool(opus), "detail": opus or "brew install opus"},
+        {"id": "live", "label": "Conversation de vive voix", "ok": live is None,
+         "detail": "il vous entend et vous répond dans le salon vocal" if live is None else f"appel à sens unique : {live}"},
     ]
-    ready = all(s["ok"] for s in steps)
+    ready = all(s["ok"] for s in steps if s["id"] != "live")  # without it the call still works, one way
     connected = ready and settings.discord_enabled
     result = {"configured": bool(token and owner), "connected": connected, "account": bot["username"] if connected and bot else "",
               "detail": "prêt" if connected else ("activez le canal" if ready else next(f"{s['label']} : {s['detail']}" for s in steps if not s["ok"])),

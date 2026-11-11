@@ -24,6 +24,9 @@ caller: Callable[[str], str] | None = None
 # Set by the stop_assistant tool; the running mode exits after the current reply.
 stop_requested = False
 
+# Set by the end_conversation tool; a live call hangs up after the current reply.
+conversation_over = False
+
 
 def _ok(text: str) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": text}]}
@@ -108,8 +111,9 @@ async def message_owner(args):
 
 
 @tool("call_owner", "Call the owner on Discord: his phone gets a notification with the link of the voice channel of his private "
-      "server, you wait about a minute there and speak the message aloud when he joins (one way: you cannot hear him); "
-      "if he does not come, the message is left as text and audio. ONLY for a genuine emergency or when the owner "
+      "server, you wait about a minute there; when he joins you tell him the message, then the two of you talk live (you "
+      "hear him, he hears you: channel `appel discord`); if he does not come, the message is left as text and audio. "
+      "ONLY for something he must know now (a genuine emergency, a message that cannot wait) or when the owner "
       "explicitly asks to be called; otherwise use message_owner.",
       {"text": Annotated[str, "What to tell him, written to be spoken (short, no links or symbols)"]})
 async def call_owner(args):
@@ -163,9 +167,31 @@ async def stop_assistant(args):
     return _ok("You will turn off right after this reply. Say a brief goodbye.")
 
 
+@tool("end_conversation", "The owner is closing the conversation (« merci, à tout à l'heure », « c'est tout, bonne journée », "
+      "« talk to you later »): say a short goodbye and call this. On a Discord call, you hang up right after your reply; "
+      "at the Mac, you go back to standby (only listening for your name) until he calls you again.", {})
+async def end_conversation(args):
+    global conversation_over
+    conversation_over = True
+    return _ok("The conversation ends after this reply. If you have not said goodbye yet, say it in one short sentence; "
+               "if you already have, add nothing at all.")
+
+
+@tool("resource_usage", "What you are using on this machine right now: memory and CPU of each of your parts (voice and "
+      "listening, your Claude session, the browser, a Discord call) against their budgets, and the machine's free memory. "
+      "Use it when the owner asks what you consume, or before starting something heavy.", {})
+async def resource_usage(args):
+    from . import resources
+
+    if resources.governor is None:
+        return _err("The resource governor is not running in this mode.")
+    await resources.governor.check()
+    return _ok(resources.describe(resources.governor.report()))
+
+
 from . import tools_github, tools_google  # noqa: E402  (they only need the SDK and integrations)
 
-ALL_TOOLS = [*tools_google.TOOLS, *tools_github.TOOLS, stop_assistant, remember, forget, set_reminder, list_reminders, cancel_reminder, message_owner, call_owner,
+ALL_TOOLS = [*tools_google.TOOLS, *tools_github.TOOLS, stop_assistant, end_conversation, resource_usage, remember, forget, set_reminder, list_reminders, cancel_reminder, message_owner, call_owner,
              open_app, open_url, list_shortcuts, run_shortcut]
 server = create_sdk_mcp_server(SERVER_NAME, tools=ALL_TOOLS)
 tool_names = [f"mcp__{SERVER_NAME}__{t.name}" for t in ALL_TOOLS]

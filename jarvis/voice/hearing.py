@@ -7,11 +7,14 @@ Backends, chosen automatically unless HEARING is set:
 """
 
 import asyncio
+import gc
 import importlib.util
 import io
 import logging
 import platform
 import re
+import sys
+import time
 import unicodedata
 import wave
 from difflib import SequenceMatcher
@@ -63,13 +66,18 @@ def _name_hint() -> str:
 
 _mlx_paths: dict[str, str] = {}
 _faster_models: dict[str, object] = {}
+_full_used = 0.0  # when the full model last read something (time.monotonic), 0 while it is not loaded
+MLX_CACHE_MB = 64  # MLX keeps freed buffers for reuse, by default over a gigabyte of them: measured, 64 MB is as fast
 
 
 def _mlx(samples: np.ndarray, language: str | None, quick: bool = False) -> dict:
+    import mlx.core as mx
     import mlx_whisper
     from huggingface_hub import snapshot_download
 
     repo = settings.whisper_quick_model if quick else settings.whisper_model
+    if not _mlx_paths:
+        mx.set_cache_limit(MLX_CACHE_MB * 1024 * 1024)
     if repo not in _mlx_paths:
         try:  # local copy when already downloaded, so a slow connection never delays a start
             _mlx_paths[repo] = snapshot_download(repo, local_files_only=True)
@@ -118,7 +126,58 @@ _BACKENDS = {"mlx": _mlx, "faster": _faster, "elevenlabs": _elevenlabs}
 
 
 def _transcribe(samples: np.ndarray, language: str | None = None, quick: bool = False) -> dict:
-    return _BACKENDS[backend()](samples, language, quick)
+    global _full_used
+    result = _BACKENDS[backend()](samples, language, quick)
+    if not quick and is_local():
+        _full_used = time.monotonic()
+    return result
+
+
+def loaded() -> list[str]:
+    """Which local models hold memory right now: "quick", "full"."""
+    if backend() == "mlx":
+        holder = getattr(sys.modules.get("mlx_whisper.transcribe"), "ModelHolder", None)
+        path = getattr(holder, "model_path", None) if getattr(holder, "model", None) is not None else None
+        if path is None:
+            return []
+        return ["quick" if path == _mlx_paths.get(settings.whisper_quick_model) else "full"]  # MLX holds one at a time
+    if backend() == "faster":
+        return [kind for kind, name in (("quick", settings.faster_whisper_quick_model), ("full", settings.faster_whisper_model))
+                if name in _faster_models]
+    return []
+
+
+def full_idle_for() -> float:
+    """Seconds since the full model last read something; 0 when it is not loaded."""
+    return time.monotonic() - _full_used if _full_used and "full" in loaded() else 0.0
+
+
+def _release(everything: bool) -> bool:
+    global _full_used
+    held = loaded()
+    if backend() == "mlx":
+        import mlx.core as mx
+
+        if held and (everything or held == ["full"]):
+            holder = sys.modules["mlx_whisper.transcribe"].ModelHolder
+            holder.model, holder.model_path = None, None
+        gc.collect()
+        mx.clear_cache()
+    elif backend() == "faster":
+        for name in ([settings.faster_whisper_model] + ([settings.faster_whisper_quick_model] if everything else [])):
+            _faster_models.pop(name, None)
+        gc.collect()
+    _full_used = 0.0
+    return bool(held) and (everything or "full" in held)
+
+
+async def rest(everything: bool = False) -> bool:
+    """Give the full model's memory back (it reloads in about a second the next time the name is heard);
+    with `everything`, the small one too. Never in the middle of a transcription. True if something was freed."""
+    if not is_local():
+        return False
+    async with _busy:
+        return await asyncio.to_thread(_release, everything)
 
 
 def has_quick_model() -> bool:
@@ -126,11 +185,13 @@ def has_quick_model() -> bool:
     return is_local()
 
 
-async def warm_up() -> None:
-    """Load the models (and download them the first time) before anyone speaks."""
+async def warm_up(full: bool = False) -> None:
+    """Load the small model, which listens for the name, before anyone speaks (and download it the first
+    time). The full model is loaded when the name is heard, not before — unless `full`."""
     log.info("hearing backend: %s", backend())
     if is_local():
-        await transcribe(np.zeros(16000, dtype=np.int16))
+        if full:
+            await transcribe(np.zeros(16000, dtype=np.int16))
         await transcribe(np.zeros(16000, dtype=np.int16), quick=True)
 
 

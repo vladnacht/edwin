@@ -75,6 +75,7 @@ class Settings:
     alerts_deploys: bool = True  # proactive iMessage alerts (jarvis/watch.py): failed GitHub workflow runs
     alerts_mail: bool = True  # new unread important mail in the primary inbox
     alerts_meetings: bool = True  # an event starting in ten minutes
+    alerts_calls: bool = True  # a new mail he judges cannot wait: he calls on Discord and talks about it
     owner_handles: tuple[str, ...] = ()
     discord_enabled: bool = False
     discord_bot_token: str = ""  # the bot's token from the developer portal (secret, encrypted in the database)
@@ -88,6 +89,8 @@ class Settings:
     github_client_secret: str = ""
     notion_client_id: str = ""
     notion_client_secret: str = ""
+    resource_budget_mb: int = 0  # memory ceiling for the whole assistant, in MB (0 = three tenths of the machine's memory)
+    standby_after: int = 300  # seconds without an exchange before he goes back to standby (speech model and Claude session put down)
     port: int = 8787
     setup_completed: bool = False
 
@@ -126,6 +129,7 @@ class Settings:
         self.alerts_deploys = (v.get("ALERTS_DEPLOYS") or "true").lower() != "false"
         self.alerts_mail = (v.get("ALERTS_MAIL") or "true").lower() != "false"
         self.alerts_meetings = (v.get("ALERTS_MEETINGS") or "true").lower() != "false"
+        self.alerts_calls = (v.get("ALERTS_CALLS") or "true").lower() != "false"
         self.owner_handles = tuple(h.strip() for h in v.get("OWNER_HANDLES", "").split(",") if h.strip())
         self.discord_enabled = (v.get("DISCORD_ENABLED") or "false").lower() == "true"
         self.discord_bot_token = v.get("DISCORD_BOT_TOKEN", "")
@@ -137,6 +141,8 @@ class Settings:
         for provider in ("google", "github", "notion"):
             setattr(self, f"{provider}_client_id", v.get(f"{provider.upper()}_CLIENT_ID", ""))
             setattr(self, f"{provider}_client_secret", v.get(f"{provider.upper()}_CLIENT_SECRET", ""))
+        self.resource_budget_mb = max(_int(v.get("RESOURCE_BUDGET_MB")), 0)
+        self.standby_after = max(_int(v.get("STANDBY_AFTER")) or 300, 30)
         self.port = int(v.get("KAIROS_PORT") or 8787)
         self.setup_completed = (v.get("SETUP_COMPLETED") or "false").lower() == "true"
 

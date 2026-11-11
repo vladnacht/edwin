@@ -6,7 +6,7 @@ import { CONNECTIONS_STEP, Setup } from "./Setup";
 import { useLive } from "./useLive";
 
 export function App() {
-  const { snap, setSnap, level } = useLive();
+  const { snap, setSnap, level, ready } = useLive();
   const [settings, setSettings] = useState<{ open: boolean; step: number; notice: Notice | null }>({ open: false, step: 0, notice: null });
   const refresh = () => api.state().then(setSnap);
 
@@ -23,16 +23,19 @@ export function App() {
     }
   }, []);
 
-  useEffect(() => { document.title = snap.assistant.toUpperCase(); }, [snap.assistant]);
+  useEffect(() => { if (snap.assistant) document.title = snap.assistant.toUpperCase(); }, [snap.assistant]);
 
   const openSettings = (step = 0) => setSettings({ open: true, step, notice: null });
   const closeSettings = () => { setSettings({ open: false, step: 0, notice: null }); refresh(); };
 
-  if (!snap.configured || settings.open) {
+  // The home page comes first, always. Settings open when asked for (a button, or what the home page says is
+  // missing), never by themselves — and nothing is shown before the server has said what the real state is,
+  // so the settings can no longer flash by on the way to the home page.
+  if (!ready) return <div className="app" />;
+  if (settings.open) {
     return (
       <div className="app">
-        <Setup initialStep={settings.step} notice={settings.notice} onDone={closeSettings}
-               onCancel={snap.configured ? closeSettings : undefined} />
+        <Setup initialStep={settings.step} notice={settings.notice} onDone={closeSettings} onCancel={closeSettings} />
       </div>
     );
   }
