@@ -228,7 +228,7 @@ def test_each_process_is_counted_in_the_right_part(name, argv, parent, part):
 # ---- real processes
 
 def test_this_process_and_a_child_are_really_measured():
-    child = subprocess.Popen([sys.executable, "-c", "import time; held = bytearray(30 * 1024 * 1024); time.sleep(30)",
+    child = subprocess.Popen([sys.executable, "-c", "import time; held = b'x' * (30 * 1024 * 1024); time.sleep(30)",
                               "discord_voice.mjs"])
     try:
         meter = resources.Meter()
@@ -249,7 +249,7 @@ def test_this_process_and_a_child_are_really_measured():
 def test_a_real_program_past_its_budget_is_ended(monkeypatch):
     monkeypatch.setattr(resources, "_journal", lambda entry: None)
     monkeypatch.setattr(resources, "BUDGETS", {"navigateur": 20})
-    child = subprocess.Popen([sys.executable, "-c", "import time; held = bytearray(60 * 1024 * 1024); time.sleep(30)",
+    child = subprocess.Popen([sys.executable, "-c", "import time; held = b'x' * (60 * 1024 * 1024); time.sleep(30)",
                               "mcp-server-playwright"])
     try:
         governor = Governor(resources.Meter(), budget_mb=100000)
