@@ -126,10 +126,21 @@ class Speaker:
         self._started = False
         self._previous = ""  # the sentence before, so each one is voiced as a continuation, not a closing line
         self._sentences: asyncio.Queue[asyncio.Queue[bytes | None] | None] = asyncio.Queue()
+        self._fetches: set[asyncio.Task] = set()
+        self.cancelled = False
         self._player = asyncio.create_task(self._play())
         self.first_sound_at: float | None = None  # loop time of the first audio played, for latency logs
 
+    def cancel(self) -> None:
+        """Be quiet now (the owner started to talk): nothing more is fetched, queued or played."""
+        self.cancelled = True
+        self._player.cancel()
+        for task in self._fetches:
+            task.cancel()
+
     async def feed(self, delta: str) -> None:
+        if self.cancelled:
+            return
         self._pending += delta
         *complete, self._pending = _SENTENCE_END.split(self._pending)
         if not complete and not self._started and len(self._pending) > 40:
@@ -142,6 +153,8 @@ class Speaker:
 
     async def finish(self) -> None:
         """Flush the last partial sentence and wait until everything has been played."""
+        if self.cancelled:
+            return
         await self._enqueue(self._pending)
         self._pending = ""
         await self._sentences.put(None)
@@ -152,7 +165,9 @@ class Speaker:
         if sentence:
             self._started = True
             audio: asyncio.Queue[bytes | None] = asyncio.Queue()
-            asyncio.create_task(self._fetch(sentence, self._previous, audio))
+            fetch = asyncio.create_task(self._fetch(sentence, self._previous, audio))
+            self._fetches.add(fetch)
+            fetch.add_done_callback(self._fetches.discard)
             self._previous = sentence
             await self._sentences.put(audio)
 
@@ -196,7 +211,8 @@ class Speaker:
                         await asyncio.to_thread(out.write, data[:even])
                 audio = await self._sentences.get()
         finally:
-            await asyncio.to_thread(out.stop)  # waits for queued audio to finish playing
+            # `stop` waits for queued audio to finish playing; cut short, `abort` drops it at once
+            await asyncio.to_thread(out.abort if self.cancelled else out.stop)
             out.close()
 
 

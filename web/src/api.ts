@@ -80,6 +80,16 @@ export interface IMessageStatus {
   steps?: { id: string; label: string; ok: boolean; detail: string }[];
 }
 
+export interface DiscordStatus {
+  configured: boolean;
+  connected: boolean;
+  detail: string;
+  account: string;
+  application_id?: string;
+  invite_url?: string;
+  steps?: { id: string; label: string; ok: boolean; detail: string }[];
+}
+
 export interface Provider {
   id: string;
   label: string;
@@ -96,8 +106,15 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+export type Resources = {
+  total_mb: number; budget_mb: number; cpu: number; mode: "stopped" | "standby" | "awake";
+  machine: { ram_mb: number; available_mb: number; cores: number };
+  parts: { id: string; label: string; mb: number; budget_mb: number; cpu: number; processes: number; state: "ok" | "tight" | "over" }[];
+};
+
 export const api = {
   state: () => call<Snapshot>("/api/state"),
+  resources: () => call<Resources>("/api/resources"),
   setup: () => call<SetupData>("/api/setup"),
   save: (values: Record<string, string>) =>
     call<{ ok: boolean; detail?: string }>("/api/setup", { method: "POST", body: JSON.stringify({ values }) }),
@@ -122,6 +139,9 @@ export const api = {
   imessageInstall: () => call<Result>("/api/imessage/install", { method: "POST" }),
   imessageDetect: () => call<Result>("/api/imessage/detect", { method: "POST" }),
   imessageTest: () => call<Result>("/api/imessage/test", { method: "POST" }),
+  discordStatus: (fresh = false) => call<DiscordStatus>(`/api/discord/status?fresh=${fresh}`),
+  discordTest: () => call<Result>("/api/discord/test", { method: "POST" }),
+  discordCall: () => call<Result>("/api/discord/call", { method: "POST" }),
   disconnect: (provider: string) => call<{ ok: boolean }>(`/api/integrations/${provider}/disconnect`, { method: "POST" }),
 };
 

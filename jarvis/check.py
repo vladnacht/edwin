@@ -53,7 +53,7 @@ def spoken(lang: str, text: str, name: str) -> Path:
 
 async def check_local_whisper() -> None:
     started = time.monotonic()
-    await hearing.warm_up()
+    await hearing.warm_up(full=True)
     report(True, "Local Whisper model", f"loaded in {time.monotonic() - started:.1f}s ({settings.whisper_model})")
     name = settings.assistant_name
     for lang, text in {"fr": f"{name}, quelle heure est-il ?", "en": f"What's the weather in Paris, {name}?"}.items():

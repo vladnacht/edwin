@@ -13,12 +13,10 @@ import subprocess
 import tempfile
 import time
 import wave
-from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 
-from .. import tools
 from ..brain import Brain
 from ..config import DATA, settings
 from ..voice import hearing, tts
@@ -113,7 +111,6 @@ class IMessage:
         if not available() or not self.chat_id:
             log.warning("iMessage not configured (imsg missing or no chat detected)")
             return
-        tools.outbox = self.message_owner
         log.info("iMessage: watching chat %s", self.chat_id)
         while True:
             cmd = ["imsg", "watch", "--chat-id", str(self.chat_id), "--attachments", "--convert-attachments", "--json"]
@@ -161,14 +158,3 @@ class IMessage:
         if reply:
             await send(reply, self.chat_id, await self._voice_file(reply) if audio else None)
 
-
-async def morning_briefing(brain: Brain, channel: IMessage) -> None:
-    """The day's briefing, written by the brain and sent to the phone."""
-    today = datetime.now().strftime("%A %d %B")
-    prompt = (f"[point du matin, {today}] Rédige le point du jour pour le propriétaire, à envoyer sur son téléphone : "
-              "une salutation, la date, les rappels en attente (list_reminders), la météo locale du jour (WebSearch), "
-              "et ce qui mérite son attention. Six à dix lignes, ton vif, pas de titres.")
-    text = await brain.ask(prompt, "imessage")
-    if text:
-        await send(text, channel.chat_id)
-        log.info("morning briefing sent")

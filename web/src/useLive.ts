@@ -2,14 +2,16 @@ import { useEffect, useRef, useState } from "react";
 import { api, type Snapshot, type Status } from "./api";
 
 const EMPTY: Snapshot = {
-  configured: false, worker: "stopped", assistant: "Kairos", owner_title: "",
+  configured: false, worker: "stopped", assistant: "", owner_title: "",
   status: "offline", text: "", level: 0, transcript: [],
 };
 
 /** Live state of the assistant over a WebSocket, with the audio level kept in a ref (60 fps reads). */
 export function useLive() {
   const [snap, setSnap] = useState<Snapshot>(EMPTY);
+  const [ready, setReady] = useState(false);  // false until the server has said what the real state is
   const level = useRef(0);
+  const answered = useRef(false);  // the live link has given a first state
 
   useEffect(() => {
     let socket: WebSocket | undefined;
@@ -23,7 +25,9 @@ export function useLive() {
         const msg = JSON.parse(ev.data);
         if (msg.kind === "snapshot") {
           level.current = msg.level ?? 0;
-          setSnap(msg);
+          setSnap((s) => ({ ...s, ...msg }));  // the basics come first, the slower checks complete them
+          setReady(true);
+          answered.current = true;
           return;
         }
         if (msg.kind === "level") {
@@ -47,13 +51,19 @@ export function useLive() {
       };
     };
     connect();
-    api.state().then(setSnap).catch(() => undefined);
+    // The live link answers at once with the basics. Asking for the full state as well, right now, would only
+    // slow that first answer down (after a start the full state takes seconds); it is the fallback if the
+    // live link has said nothing after two seconds.
+    const fallback = window.setTimeout(() => {
+      if (!answered.current) api.state().then((state) => { setSnap(state); setReady(true); }).catch(() => undefined);
+    }, 2000);
     return () => {
       closed = true;
+      window.clearTimeout(fallback);
       window.clearTimeout(retry);
       socket?.close();
     };
   }, []);
 
-  return { snap, setSnap, level };
+  return { snap, setSnap, level, ready };
 }

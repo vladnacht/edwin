@@ -7,6 +7,8 @@ Three gentle watches, one sweep every few minutes (never a tight loop, so the wo
 Everything sent is remembered in data/jarvis.db (table `alerts`), so nothing is ever sent twice,
 even across restarts. Between 23:00 and 07:00 only meeting reminders go out; the rest waits.
 Each watch has its own switch (ALERTS_DEPLOYS, ALERTS_MAIL, ALERTS_MEETINGS), re-read at every sweep.
+With ALERTS_CALLS, the new mails are also handed to the assistant (`urgent`), who reads what they are about
+and calls on Discord when one of them cannot wait.
 `edwin alerts` runs one sweep by hand (dry run; `--send` really sends and records).
 """
 
@@ -31,6 +33,13 @@ LOOKBACK = timedelta(hours=24)  # after a long pause, older failures and mail ar
 STARTUP_DELAY = 30  # seconds: let the worker load its models before the first network calls
 
 Send = Callable[[str], Awaitable[None]]
+# What the assistant is asked when important mail arrives (channel « veille »): he decides, and calls with his own tool.
+URGENT = ("De nouveaux mails marqués importants viennent d'arriver (il en a déjà reçu la liste par message) :\n{mails}\n"
+          "Si l'un d'eux ne peut vraiment pas attendre — une urgence réelle, une échéance dans les heures qui viennent, un "
+          "incident, quelqu'un qui a besoin de lui maintenant — appelle-le avec call_owner en lui disant en une ou deux phrases "
+          "de quoi il s'agit : vous en parlerez de vive voix. Une lettre d'information, une notification automatique, une "
+          "facture ou un message qui peut attendre ce soir ne justifie jamais un appel. Dans le doute, n'appelle pas. "
+          "Réponds seulement « appel » ou « rien ».")
 _last_error: dict[str, str] = {}
 
 
@@ -76,17 +85,18 @@ async def deploys(send: Send, since: datetime, now: datetime, record: bool = Tru
 
 # ---------- Gmail: new important mail ----------
 
-async def mail(send: Send, since: datetime, now: datetime, record: bool = True) -> None:
+async def mail(send: Send, since: datetime, now: datetime, record: bool = True, urgent: Send | None = None) -> None:
     from .tools_google import GMAIL, _google, _header
 
     query = f"in:inbox category:primary is:important is:unread after:{int(since.timestamp())}"
     found = await _google("GET", f"{GMAIL}/messages", params={"q": query, "maxResults": 10})
     new = [m["id"] for m in found.get("messages", []) if not store.alert_sent("mail", m["id"])]
-    lines = []
+    lines, details = [], []
     for message_id in new:
         msg = await _google("GET", f"{GMAIL}/messages/{message_id}", params={"format": "metadata", "metadataHeaders": ["From", "Subject"]})
         name, address = parseaddr(_header(msg, "From"))
         lines.append(f"{name or address or 'expéditeur inconnu'} — « {_header(msg, 'Subject') or 'sans objet'} »")
+        details.append(f"{lines[-1]} — début du message : {' '.join((msg.get('snippet') or '').split())[:300] or '(vide)'}")
     if not lines:
         return
     if len(lines) == 1:
@@ -97,6 +107,11 @@ async def mail(send: Send, since: datetime, now: datetime, record: bool = True) 
     if record:
         for message_id in new:
             store.mark_alert("mail", message_id, now)
+        if urgent and settings.alerts_calls:
+            try:
+                await urgent("\n".join(f"• {d}" for d in details))
+            except Exception as e:  # noqa: BLE001 — the written alert has gone out; the call is a bonus
+                log.warning("watch mail: could not judge the urgency (%s)", e)
 
 
 # ---------- Calendar: an event starting soon ----------
@@ -149,7 +164,7 @@ async def _guarded(kind: str, coro: Awaitable[None]) -> bool:
     return True
 
 
-async def sweep(send: Send, now: datetime | None = None, record: bool = True) -> None:
+async def sweep(send: Send, now: datetime | None = None, record: bool = True, urgent: Send | None = None) -> None:
     """One pass over the three watches. With record=False nothing is written: a dry run."""
     now = now or datetime.now(UTC)
     if settings.alerts_meetings:
@@ -160,11 +175,12 @@ async def sweep(send: Send, now: datetime | None = None, record: bool = True) ->
         if not enabled:
             continue
         since = _since(kind, now)
-        if await _guarded(kind, watch(send, since, now, record)) and record:
+        job = mail(send, since, now, record, urgent) if kind == "mail" else watch(send, since, now, record)
+        if await _guarded(kind, job) and record:
             store.watch_set(f"{kind}_since", now.isoformat())
 
 
-async def run(send: Send, every: float = INTERVAL) -> None:
+async def run(send: Send, every: float = INTERVAL, urgent: Send | None = None) -> None:
     """The watch loop of the worker: one sweep every `every` seconds, switches re-read each time."""
     await asyncio.sleep(STARTUP_DELAY)
     store.prune_alerts(datetime.now(UTC) - timedelta(days=30))
@@ -172,26 +188,27 @@ async def run(send: Send, every: float = INTERVAL) -> None:
     while True:
         try:
             settings.reload()  # the switches on the Connexions page apply without a restart
-            await sweep(send)
+            await sweep(send, urgent=urgent)
         except Exception:
             log.exception("watch sweep failed")
         await asyncio.sleep(every)
 
 
 async def once(really_send: bool = False) -> None:
-    """`edwin alerts [--send]`: one sweep by hand, printed; with --send also delivered and recorded."""
-    from .channels import imessage
+    """`edwin alerts [--send]`: one sweep by hand, printed; with --send also delivered (PREFERRED_CHANNEL) and recorded."""
+    from . import outbox
 
+    box = outbox.standalone()
     sent: list[str] = []
 
     async def show(text: str) -> None:
         print(f"→ {text}")
         if really_send:
-            await imessage.send(text, settings.imessage_chat_id)
+            await box.send(text)
         sent.append(text)
 
-    if really_send and not settings.imessage_chat_id:
-        raise SystemExit("iMessage n'est pas configuré (IMESSAGE_CHAT_ID).")
+    if really_send and not box.channels:
+        raise SystemExit("Aucun canal n'est configuré (iMessage : IMESSAGE_CHAT_ID ; Discord : DISCORD_BOT_TOKEN et DISCORD_OWNER_ID).")
     local = datetime.now(_tz())
     print(f"Veille : déploiements={'on' if settings.alerts_deploys else 'off'} mails={'on' if settings.alerts_mail else 'off'} "
           f"réunions={'on' if settings.alerts_meetings else 'off'} · {local:%H:%M}"

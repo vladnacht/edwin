@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, type Snapshot, type Status } from "./api";
+import { api, type Resources, type Snapshot, type Status } from "./api";
 import { Orb } from "./Orb";
 import { Wave } from "./Wave";
 
@@ -34,6 +34,14 @@ export function Hud({ snap, level, onSettings, onIntegrations, refresh }: Props)
   const now = useClock();
   const [shown, setShown] = useState<{ text: string; kind: "heard" | "said" } | null>(null);
   const [feed, setFeed] = useState<{ time: string; label: string }[]>([]);
+  const issue = trouble(snap, onSettings, onIntegrations);
+  const [usage, setUsage] = useState<Resources | null>(null);
+  useEffect(() => {  // what he uses against what he may use, refreshed while the page is visible
+    const read = () => { if (!document.hidden) api.resources().then(setUsage).catch(() => {}); };
+    read();
+    const timer = setInterval(read, 5000);
+    return () => clearInterval(timer);
+  }, []);
   const lastLabel = useRef("");
   const fade = useRef<number | undefined>(undefined);
 
@@ -83,6 +91,13 @@ export function Hud({ snap, level, onSettings, onIntegrations, refresh }: Props)
         <Readout label="Navigateur web" value={sys?.browser ?? "—"} on={running && sys?.browser !== "non installé"} />
         <Readout label="Oreilles" value={sys?.hearing ?? "—"} on={running} />
         <Readout label="Voix" value={sys?.voice ?? "—"} on={running} />
+        <div className="panel-title" style={{ marginTop: 18 }}>Ressources</div>
+        <Readout label={`Mémoire · ${MODES[usage?.mode ?? "stopped"]}`} on={!!usage && usage.total_mb < usage.budget_mb}
+                 value={usage ? `${mb(usage.total_mb)} sur ${mb(usage.budget_mb)} · processeur ${usage.cpu.toLocaleString("fr-FR")} %` : "—"} />
+        {(usage?.parts ?? []).filter((p) => p.id !== "serveur").map((p) => (
+          <Readout key={p.id} label={p.label} on={p.state === "ok"}
+                   value={p.budget_mb ? `${mb(p.mb)} sur ${mb(p.budget_mb)}` : mb(p.mb)} />
+        ))}
       </aside>
 
       <aside className="panel right">
@@ -95,7 +110,7 @@ export function Hud({ snap, level, onSettings, onIntegrations, refresh }: Props)
             on={i.connected}
             action={
               i.connected ? null
-              : i.id === "imessage" ? <button className="mini" onClick={onIntegrations}>Configurer</button>
+              : i.id === "imessage" || i.id === "discord" ? <button className="mini" onClick={onIntegrations}>Configurer</button>
               : i.configured ? <a className="mini" href={`/oauth/${i.id}/start`}>Connecter</a>
               : <button className="mini" onClick={onIntegrations}>Configurer</button>
             }
@@ -119,9 +134,10 @@ export function Hud({ snap, level, onSettings, onIntegrations, refresh }: Props)
         <Orb status={snap.status} level={level} size={size} />
         <div className="state">{LABELS[snap.status]}</div>
         <Wave status={snap.status} level={level} width={Math.min(440, size)} />
-        <div className={`line ${shown?.kind ?? ""} ${shown ? "visible" : ""}`}>
-          {shown?.text ?? (snap.status === "idle" ? `Dites « ${snap.assistant} », ou frappez deux fois dans vos mains.` : "")}
+        <div className={`line ${shown?.kind ?? ""} ${shown || issue ? "visible" : ""}`}>
+          {shown?.text ?? issue?.text ?? (snap.status === "idle" ? `Dites « ${snap.assistant} », ou frappez deux fois dans vos mains.` : "")}
         </div>
+        {issue && !shown && <button className="ctl primary" style={{ marginTop: 14 }} onClick={issue.open}>{issue.action}</button>}
       </main>
 
       <footer className="hud-bottom">
@@ -138,6 +154,25 @@ export function Hud({ snap, level, onSettings, onIntegrations, refresh }: Props)
     </div>
   );
 }
+
+/** What keeps him from working, in his own words, with the way to the setting that fixes it. */
+function trouble(snap: Snapshot, onSettings: () => void, onIntegrations: () => void): { text: string; action: string; open: () => void } | null {
+  if (!snap.configured) {
+    return { text: "Je ne suis pas encore réglé : il me faut un cerveau, une voix et des oreilles avant de pouvoir vous répondre.",
+             action: "Ouvrir les réglages", open: onSettings };
+  }
+  if (snap.worker === "crashed") {
+    return { text: "Je n'ai pas réussi à démarrer. Un de mes réglages ne fonctionne probablement plus.", action: "Vérifier les réglages", open: onSettings };
+  }
+  const microphone = (snap.permissions ?? []).find((p) => p.id === "microphone" && !p.ok);
+  if (microphone) {
+    return { text: "Je ne vous entends pas : l'accès au micro ne m'est pas accordé.", action: "Accorder le micro", open: onIntegrations };
+  }
+  return null;
+}
+
+const MODES = { stopped: "arrêté", standby: "en veille", awake: "éveillé" };
+const mb = (value: number) => (value >= 1024 ? `${(value / 1024).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} Go` : `${Math.round(value)} Mo`);
 
 function Readout({ label, value, on, action }: { label: string; value: string; on: boolean; action?: React.ReactNode }) {
   return (

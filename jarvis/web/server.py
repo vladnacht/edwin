@@ -11,7 +11,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .. import autostart, integrations, permissions, settings_store
+from .. import autostart, integrations, permissions, resources, settings_store
 from ..config import settings
 from ..identity import TAGLINES
 from ..paths import ROOT, WEB_DIST
@@ -29,7 +29,8 @@ EDITABLE = {
     "HEARING", "WHISPER_MODEL", "WHISPER_QUICK_MODEL", "FASTER_WHISPER_MODEL", "FASTER_WHISPER_QUICK_MODEL", "HF_TOKEN",
     "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET",
     "NOTION_CLIENT_ID", "NOTION_CLIENT_SECRET", "VOICE_ENERGY", "IMESSAGE_ENABLED", "IMESSAGE_CHAT_ID", "BRIEFING_TIME", "OWNER_HANDLES",
-    "ALERTS_DEPLOYS", "ALERTS_MAIL", "ALERTS_MEETINGS",
+    "ALERTS_DEPLOYS", "ALERTS_MAIL", "ALERTS_MEETINGS", "ALERTS_CALLS", "PREFERRED_CHANNEL", "RESOURCE_BUDGET_MB", "STANDBY_AFTER",
+    "DISCORD_ENABLED", "DISCORD_BOT_TOKEN", "DISCORD_OWNER_ID", "DISCORD_GUILD_ID", "DISCORD_VOICE_CHANNEL_ID",
 }
 PUBLIC = EDITABLE - settings_store.SECRET_KEYS
 
@@ -85,17 +86,25 @@ async def permission_status(request: bool = False) -> list[dict]:
     return result
 
 
-async def snapshot() -> dict:
-    imessage = await checks.imessage_status()
-    perms = await permission_status()
+def basics() -> dict:
+    """What the home page needs to draw itself, known at once (no probe, no network)."""
     return {"configured": settings.setup_completed, "worker": worker.status(), "assistant": settings.assistant_name,
             "owner_title": settings.owner_title, **live, "transcript": list(transcript),
-            "tagline": TAGLINES.get(settings.assistant_name.upper(), ""),
+            "tagline": TAGLINES.get(settings.assistant_name.upper(), "")}
+
+
+async def snapshot() -> dict:
+    imessage = await checks.imessage_status()
+    discord = await checks.discord_summary()
+    perms = await permission_status()
+    return {**basics(),
             "permissions": perms, "responsible_app": permissions.responsible_app(), "os": permissions.SYSTEM,
             "integrations": [{"id": i["id"], "label": i["label"], "configured": i["configured"], "connected": i["connected"],
                               "account": i["account"]} for i in integrations.status()]
                             + [{"id": "imessage", "label": "iMessage", "configured": imessage["configured"],
-                                "connected": imessage["connected"], "account": imessage["account"]}],
+                                "connected": imessage["connected"], "account": imessage["account"]},
+                               {"id": "discord", "label": "Discord", "configured": discord["configured"],
+                                "connected": discord["connected"], "account": discord["account"]}],
             "system": {"brain": _short_model(settings.model), "engineer": _short_model(settings.model_engineer),
                        "strategist": _short_model(settings.model_strategist),
                        "navigator": _short_model(settings.model_navigator),
@@ -146,11 +155,14 @@ async def event(ev: Event) -> dict:
 async def ws(socket: WebSocket) -> None:
     await socket.accept()
     sockets.add(socket)
-    await socket.send_json({"kind": "snapshot", **(await snapshot())})
+    # The basics at once, so the home page shows immediately; the checks that take seconds after a start
+    # (system permissions, iMessage, Discord) follow when they are done.
     try:
+        await socket.send_json({"kind": "snapshot", **basics()})
+        await socket.send_json({"kind": "snapshot", **(await snapshot())})
         while True:
             await socket.receive_text()
-    except WebSocketDisconnect:
+    except (WebSocketDisconnect, RuntimeError):  # the page went away, possibly while the checks were running
         sockets.discard(socket)
 
 
@@ -192,6 +204,8 @@ async def save_setup(body: SetupValues) -> dict:
         return {"ok": False, "detail": f"Réglages inconnus : {', '.join(refused)}"}
     settings_store.set_many({k: v.strip() for k, v in body.values.items()})
     settings.reload()
+    if any(k.startswith("DISCORD_") for k in body.values):
+        checks._discord_reset()
     return {"ok": True}
 
 
@@ -348,12 +362,47 @@ async def imessage_test() -> dict:
     return await checks.imessage_test()
 
 
+@app.get("/api/discord/status")
+async def discord_status(fresh: bool = False) -> dict:
+    return await checks.discord_status(fresh=fresh)
+
+
+@app.post("/api/discord/test")
+async def discord_test() -> dict:
+    return await checks.discord_test()
+
+
+@app.post("/api/discord/call")
+async def discord_call() -> dict:
+    return await checks.discord_call()
+
+
 @app.post("/api/integrations/{provider}/disconnect")
 async def integrations_disconnect(provider: str) -> dict:
     if provider not in integrations.PROVIDERS:
         return {"ok": False, "detail": "Service inconnu."}
     await integrations.disconnect(provider)
     return {"ok": True}
+
+
+# ---------- resources ----------
+
+_meter: resources.Meter | None = None
+
+
+def _resources() -> dict:
+    global _meter
+    if _meter is None:
+        _meter = resources.Meter(root_part="serveur")
+    parts = _meter.measure()
+    awake = "cerveau" in parts
+    return resources.summary(parts, {"mode": "stopped" if not worker.alive() else "awake" if awake else "standby"})
+
+
+@app.get("/api/resources")
+async def resources_now() -> dict:
+    """Memory and CPU of each part of the assistant against its budget, measured now."""
+    return await asyncio.to_thread(_resources)
 
 
 # ---------- worker ----------

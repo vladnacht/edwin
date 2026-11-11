@@ -52,30 +52,47 @@ async def chat() -> None:
 
 
 async def voice() -> None:
-    from . import scheduler, watch
+    from . import outbox, resources, scheduler, tools, watch
     from .brain import Brain
     from .channels import imessage
-    from .voice import loop, tts
+    from .voice import hearing, loop, tts
 
     brain = Brain()
-    channel = imessage.IMessage(brain) if settings.imessage_enabled and imessage.available() and settings.imessage_chat_id else None
+    # Every part has a memory ceiling; this is how each one gives memory back when it reaches it.
+    governor = resources.governor = resources.Governor(resources.worker_meter())
+    governor.manage("assistant", trim=hearing.rest, stop=lambda: hearing.rest(everything=True))
+    governor.manage("cerveau", stop=brain.rest)
+    governor.manage("navigateur", stop=lambda: brain.browser(False))
+    governor.extra = lambda: {"loaded": ", ".join(hearing.loaded()) or "none",
+                              "mode": "awake" if brain.connected or "full" in hearing.loaded() else "standby"}
+    channels: dict = {}
+    if settings.imessage_enabled and imessage.available() and settings.imessage_chat_id:
+        channels["imessage"] = imessage.IMessage(brain)
+    if settings.discord_enabled and settings.discord_bot_token and settings.discord_owner_id:
+        from .channels import discord
+        channels["discord"] = discord.Discord(brain)
+    box = outbox.Outbox(channels)
+    tools.outbox = box.send if channels else None
+    tools.caller = channels["discord"].call_in_background if "discord" in channels else None
 
     async def remind(text: str) -> None:
         print(f"⏰ {text}")
-        if channel:
+        if channels:
             try:
-                await channel.message_owner(text)
+                await box.send(text)
             except Exception as e:
-                logging.getLogger("jarvis").warning("reminder by iMessage failed: %s", e)
+                logging.getLogger("jarvis").warning("reminder to the phone failed: %s", e)
         await tts.say(text)
 
     async def briefing() -> None:
-        if channel:
-            await imessage.morning_briefing(brain, channel)
+        await outbox.morning_briefing(brain, box)
 
     async def alert(text: str) -> None:  # proactive alerts go to the phone only
         print(f"📣 {text}")
-        await channel.message_owner(text)
+        await box.send(text)
+
+    async def urgent(mails: str) -> None:  # he reads what the new mails are about and calls if one cannot wait
+        await brain.ask(watch.URGENT.format(mails=mails), "veille")
 
     # `edwin stop`, the web page or Ctrl-C: shut down cleanly, once, even if several signals arrive.
     task = asyncio.current_task()
@@ -90,16 +107,18 @@ async def voice() -> None:
     for sig in (signal.SIGTERM, signal.SIGINT):
         asyncio.get_running_loop().add_signal_handler(sig, request_stop)
     PID_FILE.write_text(str(os.getpid()))
-    reminders = asyncio.create_task(scheduler.run(remind, briefing if channel else None))
-    messages = asyncio.create_task(channel.run()) if channel else None
-    alerts = asyncio.create_task(watch.run(alert)) if channel else None
+    reminders = asyncio.create_task(scheduler.run(remind, briefing if channels else None))
+    governing = asyncio.create_task(governor.run())
+    listeners = [asyncio.create_task(channel.run()) for channel in channels.values()]
+    alerts = asyncio.create_task(watch.run(alert, urgent=urgent if "discord" in channels else None)) if channels else None
     try:
         await loop.run(brain)
     except asyncio.CancelledError:
         print(f"{settings.assistant_name} s'éteint. À bientôt.")
     finally:
         reminders.cancel()
-        for task in (messages, alerts):
+        governing.cancel()
+        for task in (*listeners, alerts):
             if task:
                 task.cancel()
         try:
