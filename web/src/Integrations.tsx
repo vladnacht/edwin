@@ -36,8 +36,8 @@ const ABOUT: Record<string, { what: string; where: string; steps: string[] }> = 
   },
 };
 
-/** Everything that links the assistant to the outside world, shown inside the settings page. */
-export function ConnectionsPanel({ notice }: { notice?: Notice | null }) {
+/** Everything that links the assistant to the outside world: the OAuth providers, iMessage and Discord. */
+export function Connections({ notice }: { notice?: Notice | null }) {
   const [providers, setProviders] = useState<Provider[] | null>(null);
   const [setup, setSetup] = useState<SetupData | null>(null);
   const [creds, setCreds] = useState<Record<string, string>>({});
@@ -62,17 +62,15 @@ export function ConnectionsPanel({ notice }: { notice?: Notice | null }) {
 
   return (
     <>
-      {notice && <div className={`result ${notice.kind}`} style={{ marginBottom: 14 }}>{notice.kind === "ok" ? "✓" : "✗"} {notice.text}</div>}
-      <Permissions />
-      <Autostart name={setup?.values.ASSISTANT_NAME || "Edwin"} />
-      {!providers && <div className="card" style={{ marginBottom: 16 }}>Chargement…</div>}
+      {notice && <div className={`result plain ${notice.kind}`}>{notice.kind === "ok" ? "✓" : "✗"} {notice.text}</div>}
+      {!providers && <div className="card">Chargement…</div>}
       {providers?.map((p) => {
         const about = ABOUT[p.id];
         const P = p.id.toUpperCase();
         const secret = setup?.secrets[`${P}_CLIENT_SECRET`];
         const idValue = creds[`${P}_CLIENT_ID`] ?? setup?.values[`${P}_CLIENT_ID`] ?? "";
         return (
-          <div className="card" key={p.id} style={{ marginBottom: 16 }}>
+          <div className="card" key={p.id}>
             <div className="row" style={{ justifyContent: "space-between" }}>
               <h1 style={{ margin: 0 }}>{p.label}</h1>
               <span className={`result ${p.connected ? "ok" : ""}`} style={{ margin: 0 }}>
@@ -88,7 +86,7 @@ export function ConnectionsPanel({ notice }: { notice?: Notice | null }) {
             <details open={!p.configured}>
               <summary>Identifiants de l'application — à faire une fois, par l'éditeur</summary>
               <div className="hint" style={{ marginTop: 8 }}>
-                Sur <a href={about.where} target="_blank" rel="noreferrer" style={{ color: "var(--cyan)" }}>{about.where.replace("https://", "")}</a> :
+                Sur <a href={about.where} target="_blank" rel="noreferrer">{about.where.replace("https://", "")}</a> :
                 <ol style={{ margin: "6px 0 0 18px", padding: 0 }}>{about.steps.map((s, i) => <li key={i}>{s}</li>)}</ol>
               </div>
               <label>URI de redirection à déclarer</label>
@@ -119,17 +117,81 @@ const ALERTS = [
   { key: "ALERTS_CALLS", label: "Appel si cela ne peut pas attendre", detail: "Il lit les nouveaux mails importants et, s'il juge que l'un d'eux ne peut vraiment pas attendre, vous appelle sur Discord pour vous en parler de vive voix (canal Discord actif requis)." },
 ] as const;
 
-function IMessage({ setup }: { setup: SetupData }) {
-  const [handles, setHandles] = useState(setup.values.OWNER_HANDLES || "");
-  const [briefing, setBriefing] = useState(setup.values.BRIEFING_TIME ?? "08:00");
-  const [alerts, setAlerts] = useState<Record<string, boolean>>(
-    Object.fromEntries(ALERTS.map((a) => [a.key, (setup.values[a.key] ?? "true") !== "false"])),
-  );
+/** What he tells the owner of his own accord, when, and through which channel. */
+export function Alerts() {
+  const [setup, setSetup] = useState<SetupData | null>(null);
+  const [alerts, setAlerts] = useState<Record<string, boolean>>({});
+  const [briefing, setBriefing] = useState("08:00");
+  const [preferred, setPreferred] = useState("imessage");
+  const [result, setResult] = useState<Result | null>(null);
+  useEffect(() => {
+    api.setup().then((s) => {
+      setSetup(s);
+      setAlerts(Object.fromEntries(ALERTS.map((a) => [a.key, (s.values[a.key] ?? "true") !== "false"])));
+      setBriefing(s.values.BRIEFING_TIME ?? "08:00");
+      setPreferred(s.values.PREFERRED_CHANNEL || "imessage");
+    });
+  }, []);
+  if (!setup) return <div className="card">Chargement…</div>;
   const toggleAlert = async (key: string) => {
     const on = !alerts[key];
     setAlerts((a) => ({ ...a, [key]: on }));
     await api.save({ [key]: on ? "true" : "false" });
   };
+  const choosePreferred = async (value: string) => {
+    setPreferred(value);
+    await api.save({ PREFERRED_CHANNEL: value });
+  };
+  const saveBriefing = async () => {
+    const r = await api.save({ BRIEFING_TIME: briefing.trim() });
+    setResult({ ok: r.ok, detail: r.ok ? (briefing.trim() ? `Point du matin à ${briefing.trim()}, les jours ouvrables.` : "Point du matin désactivé.") : r.detail ?? "Enregistrement refusé." });
+  };
+  return (
+    <>
+      <div className="card">
+        <h2>Ce qu'il vous signale de lui-même</h2>
+        <p className="lead">Vérifié toutes les trois minutes. Entre 23 h et 7 h, seules les réunions sont annoncées.</p>
+        <div className="checks">
+          {ALERTS.map((a) => (
+            <div key={a.key} className="check">
+              <span>
+                {a.label}
+                <div className="hint" style={{ marginTop: 2 }}>{a.detail}</div>
+              </span>
+              <button type="button" role="switch" aria-checked={!!alerts[a.key]} aria-label={a.label}
+                      className={`switch ${alerts[a.key] ? "on" : ""}`} onClick={() => toggleAlert(a.key)}>
+                <span className="knob" />
+              </button>
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="two">
+        <div className="card">
+          <h2>Le point du matin</h2>
+          <label htmlFor="briefing">Heure, les jours ouvrables (vide = désactivé)</label>
+          <div className="row">
+            <input id="briefing" type="text" value={briefing} onChange={(e) => setBriefing(e.target.value)} placeholder="08:00" style={{ width: 120 }} />
+            <button className="btn" onClick={saveBriefing}>Enregistrer</button>
+          </div>
+          <ResultLineLocal r={result} />
+        </div>
+        <div className="card">
+          <h2>Où il vous écrit</h2>
+          <label htmlFor="preferred">Rappels, point du matin, alertes et messages de l'assistant</label>
+          <select id="preferred" value={preferred} onChange={(e) => choosePreferred(e.target.value)}>
+            <option value="imessage">iMessage (Discord si iMessage n'est pas configuré)</option>
+            <option value="discord">Discord (iMessage si Discord n'est pas configuré)</option>
+            <option value="both">Les deux</option>
+          </select>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function IMessage({ setup }: { setup: SetupData }) {
+  const [handles, setHandles] = useState(setup.values.OWNER_HANDLES || "");
   const [status, setStatus] = useState<IMessageStatus | null>(null);
   const [result, setResult] = useState<Result | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -144,7 +206,7 @@ function IMessage({ setup }: { setup: SetupData }) {
   const run = async (name: string, fn: () => Promise<Result>, save = false) => {
     setBusy(name); setResult(null);
     try {
-      if (save) await api.save({ OWNER_HANDLES: handles, BRIEFING_TIME: briefing });
+      if (save) await api.save({ OWNER_HANDLES: handles });
       const r = await fn();
       setResult(r);
       await refresh();
@@ -152,7 +214,7 @@ function IMessage({ setup }: { setup: SetupData }) {
   };
 
   return (
-    <div className="card" style={{ marginBottom: 16 }}>
+    <div className="card">
       <div className="row" style={{ justifyContent: "space-between" }}>
         <h1 style={{ margin: 0 }}>iMessage</h1>
         <span className={`result ${status?.connected ? "ok" : ""}`} style={{ margin: 0 }}>
@@ -160,7 +222,7 @@ function IMessage({ setup }: { setup: SetupData }) {
         </span>
       </div>
       <p className="lead" style={{ marginTop: 10 }}>
-        Parler avec l'assistant depuis votre iPhone, dans votre fil « à moi-même » de Messages (texte et mémos vocaux), recevoir le point du matin et les alertes. Il utilise votre compte déjà connecté sur ce Mac et ne lit que ce fil. macOS uniquement.
+        Parler avec l'assistant depuis votre iPhone, dans votre fil « à moi-même » de Messages (texte et mémos vocaux), recevoir le point du matin et les alertes (section Alertes). Il utilise votre compte déjà connecté sur ce Mac et ne lit que ce fil. macOS uniquement.
       </p>
       <div className="checks">
         {status?.steps?.map((s) => (
@@ -176,39 +238,22 @@ function IMessage({ setup }: { setup: SetupData }) {
       </div>
       <label>Votre numéro ou votre adresse Apple ID (tel qu'il apparaît dans Messages ; plusieurs, séparés par des virgules)</label>
       <input type="text" value={handles} onChange={(e) => setHandles(e.target.value)} placeholder="+33612345678, vous@icloud.com" />
-      <label>Point du matin par iMessage, jours ouvrables (vide = désactivé)</label>
-      <input type="text" value={briefing} onChange={(e) => setBriefing(e.target.value)} placeholder="08:00" style={{ width: 120 }} />
-      <label>Alertes de sa propre initiative (vérifiées toutes les trois minutes)</label>
-      <div className="checks">
-        {ALERTS.map((a) => (
-          <div key={a.key} className="check" style={{ alignItems: "center" }}>
-            <span>
-              {a.label}
-              <div className="hint" style={{ marginTop: 2 }}>{a.detail}</div>
-            </span>
-            <button type="button" role="switch" aria-checked={alerts[a.key]} aria-label={a.label}
-                    className={`switch ${alerts[a.key] ? "on" : ""}`} onClick={() => toggleAlert(a.key)}>
-              <span className="knob" />
-            </button>
-          </div>
-        ))}
-      </div>
       <div className="row" style={{ marginTop: 12 }}>
         <button className="btn primary" disabled={!!busy} onClick={() => run("detect", api.imessageDetect, true)}>{busy === "detect" ? "Recherche…" : "Enregistrer et détecter le fil"}</button>
         <button className="btn" disabled={!!busy || !status?.steps?.every((s) => s.ok)} onClick={() => run("test", api.imessageTest)}>{busy === "test" ? "Envoi…" : "Envoyer un message test"}</button>
       </div>
       <ResultLineLocal r={result} />
-      <div className="hint" style={{ marginTop: 10 }}>Après avoir accordé l'accès au disque, redémarrez l'assistant (■ puis ▶ sur la page principale) pour qu'il voie vos messages.</div>
+      <div className="hint" style={{ marginTop: 10 }}>Après avoir accordé l'accès au disque, redémarrez l'assistant (Arrêter puis Démarrer sur l'accueil) pour qu'il voie vos messages.</div>
     </div>
   );
 }
 
 const DISCORD_STEPS = [
-  <>Sur <a href="https://discord.com/developers/applications" target="_blank" rel="noreferrer" style={{ color: "var(--cyan)" }}>discord.com/developers/applications</a>, connecté avec <b>votre</b> compte : « New Application », nommée comme l'assistant.</>,
+  <>Sur <a href="https://discord.com/developers/applications" target="_blank" rel="noreferrer">discord.com/developers/applications</a>, connecté avec <b>votre</b> compte : « New Application », nommée comme l'assistant.</>,
   <>Onglet « Bot » : « Reset Token », copiez le jeton et collez-le ci-dessous (il est enregistré chiffré). Laissez « Message Content Intent » désactivé : il n'est pas nécessaire pour les messages privés.</>,
   <>Dans l'app Discord : « + » → « Créer un serveur » → « Pour moi et mes amis ». C'est votre serveur privé avec le bot ; il a déjà un salon vocal.</>,
   <>Réglages Discord → Avancés → « Mode développeur », puis clic droit sur <b>votre</b> compte, celui qui recevra les messages (dans la liste des messages privés si vous êtes connecté avec un autre) → « Copier l'identifiant de l'utilisateur » : c'est votre identifiant ci-dessous.</>,
-  <>« Enregistrer et vérifier », puis « Lien d'invitation » : choisissez votre serveur privé et validez. Activez le canal, puis redémarrez l'assistant (■ puis ▶).</>,
+  <>« Enregistrer et vérifier », puis « Lien d'invitation » : choisissez votre serveur privé et validez. Activez le canal, puis redémarrez l'assistant (Arrêter puis Démarrer).</>,
 ];
 
 /** Discord through an official bot (never a self-bot): private messages, voice memos, and live conversations in a voice channel. */
@@ -218,7 +263,6 @@ function Discord({ setup, reload }: { setup: SetupData; reload: () => Promise<vo
   const [owner, setOwner] = useState(setup.values.DISCORD_OWNER_ID || "");
   const [guild, setGuild] = useState(setup.values.DISCORD_GUILD_ID || "");
   const [room, setRoom] = useState(setup.values.DISCORD_VOICE_CHANNEL_ID || "");
-  const [preferred, setPreferred] = useState(setup.values.PREFERRED_CHANNEL || "imessage");
   const [enabled, setEnabled] = useState(setup.values.DISCORD_ENABLED === "true");
   const [status, setStatus] = useState<DiscordStatus | null>(null);
   const [result, setResult] = useState<Result | null>(null);
@@ -246,7 +290,7 @@ function Discord({ setup, reload }: { setup: SetupData; reload: () => Promise<vo
 
   const save = () => run("save", async () => {
     const values: Record<string, string> = {
-      DISCORD_OWNER_ID: owner.trim(), DISCORD_GUILD_ID: guild.trim(), DISCORD_VOICE_CHANNEL_ID: room.trim(), PREFERRED_CHANNEL: preferred,
+      DISCORD_OWNER_ID: owner.trim(), DISCORD_GUILD_ID: guild.trim(), DISCORD_VOICE_CHANNEL_ID: room.trim(),
     };
     if (token.trim()) values.DISCORD_BOT_TOKEN = token.trim();
     const r = await api.save(values);
@@ -262,16 +306,11 @@ function Discord({ setup, reload }: { setup: SetupData; reload: () => Promise<vo
     await refresh();
   };
 
-  const choosePreferred = async (value: string) => {
-    setPreferred(value);
-    await api.save({ PREFERRED_CHANNEL: value });
-  };
-
   const ready = !!status?.steps?.length && status.steps.every((s) => s.ok);
   const canMessage = !!status?.steps?.find((s) => s.id === "dm")?.ok;
 
   return (
-    <div className="card" style={{ marginBottom: 16 }}>
+    <div className="card">
       <div className="row" style={{ justifyContent: "space-between" }}>
         <h1 style={{ margin: 0 }}>Discord</h1>
         <span className={`result ${status?.connected ? "ok" : ""}`} style={{ margin: 0 }}>
@@ -297,12 +336,6 @@ function Discord({ setup, reload }: { setup: SetupData; reload: () => Promise<vo
              placeholder={secret?.set ? `Enregistré (${secret.hint}) — laisser vide pour garder` : "Collez le jeton ici"} />
       <label>Votre identifiant Discord, celui du compte qui reçoit les messages — pas celui du bot (mode développeur → clic droit sur ce compte → Copier l'identifiant de l'utilisateur)</label>
       <input type="text" inputMode="numeric" value={owner} onChange={(e) => setOwner(e.target.value)} placeholder="123456789012345678" />
-      <label>Où vous écrire (rappels, point du matin, alertes, messages de l'assistant)</label>
-      <select value={preferred} onChange={(e) => choosePreferred(e.target.value)}>
-        <option value="imessage">iMessage (Discord si iMessage n'est pas configuré)</option>
-        <option value="discord">Discord (iMessage si Discord n'est pas configuré)</option>
-        <option value="both">Les deux</option>
-      </select>
       <div className="checks" style={{ marginTop: 14 }}>
         <div className="check" style={{ alignItems: "center" }}>
           <span>
@@ -337,7 +370,7 @@ function Discord({ setup, reload }: { setup: SetupData; reload: () => Promise<vo
       </div>
       {busy === "call" && <div className="hint" style={{ marginTop: 8 }}>Touchez la notification « je vous appelle » sur votre iPhone, puis « Rejoindre le vocal » : le bot attend une minute.</div>}
       <ResultLineLocal r={result} />
-      <div className="hint" style={{ marginTop: 10 }}>Après avoir activé le canal ou changé le jeton, redémarrez l'assistant (■ puis ▶ sur la page principale) pour qu'il se connecte.</div>
+      <div className="hint" style={{ marginTop: 10 }}>Après avoir activé le canal ou changé le jeton, redémarrez l'assistant (Arrêter puis Démarrer sur l'accueil) pour qu'il se connecte.</div>
     </div>
   );
 }
@@ -348,6 +381,11 @@ function ResultLineLocal({ r }: { r: Result | null }) {
 }
 
 const OS_LABEL: Record<string, string> = { Darwin: "macOS", Windows: "Windows", Linux: "Linux" };
+
+/** What the system lets him do, and whether he starts with the session. */
+export function SystemPermissions({ name }: { name: string }) {
+  return (<><Permissions /><Autostart name={name} /></>);
+}
 
 function Permissions() {
   const [data, setData] = useState<PermissionsData | null>(null);
@@ -360,7 +398,7 @@ function Permissions() {
   const allOk = data?.permissions.every((p) => p.ok);
   const os = data ? OS_LABEL[data.os] ?? data.os : "…";
   return (
-    <div className="card" style={{ marginBottom: 16 }}>
+    <div className="card">
       <div className="row" style={{ justifyContent: "space-between" }}>
         <h1 style={{ margin: 0 }}>Permissions {os}</h1>
         <span className={`result ${allOk ? "ok" : ""}`} style={{ margin: 0 }}>
@@ -419,7 +457,7 @@ function Autostart({ name }: { name: string }) {
     } finally { setBusy(false); }
   };
   return (
-    <div className="card" style={{ marginBottom: 16 }}>
+    <div className="card">
       <div className="row" style={{ justifyContent: "space-between" }}>
         <h1 style={{ margin: 0 }}>Démarrage</h1>
         <label className="switch">
