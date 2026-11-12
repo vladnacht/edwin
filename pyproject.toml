@@ -23,8 +23,6 @@ dependencies = [
     "pyobjc-framework-applicationservices>=12.2.2,<13 ; sys_platform == 'darwin'",
     "pyobjc-framework-coretext>=12.2.2,<13 ; sys_platform == 'darwin'",
     "psutil>=6,<8",
-    "sherpa-onnx>=2.0.1",
-    "sentencepiece>=0.2.3",
 ]
 
 [project.scripts]

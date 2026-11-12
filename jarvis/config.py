@@ -59,8 +59,7 @@ class Settings:
     voice_energy: str = "lively"  # calm | balanced | lively
     hearing: str = "auto"  # auto | mlx | faster | elevenlabs
     whisper_model: str = "mlx-community/whisper-large-v3-turbo-q4"
-    whisper_quick_model: str = "mlx-community/whisper-base-mlx"  # cheap first pass on ambient speech (WAKE_WORD=whisper)
-    wake_word: str = "auto"  # auto | detector | whisper: what listens for the name on standby (auto: the detector when it can)
+    whisper_quick_model: str = "mlx-community/whisper-base-mlx"  # cheap first pass on ambient speech: listens for the name
     faster_whisper_model: str = "turbo"
     faster_whisper_quick_model: str = "base"
     clap_threshold: int = 9000
@@ -115,7 +114,6 @@ class Settings:
         self.hearing = v.get("HEARING") or "auto"
         self.whisper_model = v.get("WHISPER_MODEL") or "mlx-community/whisper-large-v3-turbo-q4"
         self.whisper_quick_model = v.get("WHISPER_QUICK_MODEL") or "mlx-community/whisper-base-mlx"
-        self.wake_word = (v.get("WAKE_WORD") or "auto").lower()
         self.faster_whisper_model = v.get("FASTER_WHISPER_MODEL") or "turbo"
         self.faster_whisper_quick_model = v.get("FASTER_WHISPER_QUICK_MODEL") or "base"
         self.clap_threshold = int(v.get("CLAP_THRESHOLD") or 9000)

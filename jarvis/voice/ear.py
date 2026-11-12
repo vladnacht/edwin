@@ -1,8 +1,9 @@
 """The ear: Whisper in a process of its own.
 
 MLX gives memory back to macOS only when its process ends: measured, 430 to 520 MB stayed in the worker after the
-models were unloaded. So the speech models live here. With the keyword spotter on standby (see `wake.py`), this
-process is started when the name is heard and ended when he goes back to standby, and its memory with it.
+models were unloaded. So the speech models live here. When the full model is put down (standby, a few idle
+minutes, the resource governor), this process ends, and its memory with it; it starts again at once with only the
+small model, which listens for the name.
 
 One request at a time on stdin: a JSON line, followed for a transcription by the raw 16 kHz int16 samples.
 One JSON line back on stdout, with the models now held.

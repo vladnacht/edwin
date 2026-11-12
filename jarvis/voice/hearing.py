@@ -31,7 +31,6 @@ import numpy as np
 
 from ..config import settings
 from ..paths import DATA
-from . import wake
 
 log = logging.getLogger("jarvis.hearing")
 
@@ -261,10 +260,10 @@ def _release(everything: bool) -> bool:
     if not _here():
         if not held or not (everything or "full" in held):
             return False
-        if everything or wake.active():  # the small model is not needed on standby: the whole process goes
-            _ear.stop()
-        else:
-            _ear.ask({"op": "rest", "everything": False})
+        _ear.stop()  # unloading a model inside the process would keep its memory: the whole process goes
+        if not everything:  # and comes back at once with the small model, which listens for the name
+            quiet = np.zeros(16000, dtype=np.int16)
+            _ear.ask({"op": "transcribe", "language": None, "quick": True, "bytes": quiet.nbytes}, quiet.tobytes())
         _full_used = 0.0
         return True
     if backend() == "mlx":
@@ -285,7 +284,8 @@ def _release(everything: bool) -> bool:
 
 async def rest(everything: bool = False) -> bool:
     """Give the full model's memory back (it reloads the next time the name is heard); with `everything`, the
-    small one too. With the spotter on standby, the ear process ends. Never in the middle of a transcription.
+    small one too. The ear process ends, and starts again with the small model unless `everything`. Never in
+    the middle of a transcription.
     True if something was freed."""
     if not is_local():
         return False
@@ -299,15 +299,13 @@ def has_quick_model() -> bool:
 
 
 async def warm_up(full: bool = False) -> None:
-    """Get ready to hear the name before anyone speaks: the spotter (downloaded the first time), or else the
-    small Whisper model. The full model is loaded when the name is heard, not before — unless `full`."""
+    """Get ready to hear the name before anyone speaks: the small Whisper model is loaded. The full model is
+    loaded when the name is heard, not before — unless `full`."""
     log.info("hearing backend: %s", backend())
-    spotter = await wake.prepare()
     if is_local():
         if full:
             await transcribe(np.zeros(16000, dtype=np.int16))
-        if not spotter:
-            await transcribe(np.zeros(16000, dtype=np.int16), quick=True)
+        await transcribe(np.zeros(16000, dtype=np.int16), quick=True)
 
 
 async def transcribe(samples: np.ndarray, quick: bool = False) -> tuple[str, str]:
