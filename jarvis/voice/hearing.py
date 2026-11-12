@@ -17,6 +17,7 @@ import sys
 import time
 import unicodedata
 import wave
+import zlib
 from difflib import SequenceMatcher
 
 import numpy as np
@@ -100,7 +101,8 @@ def _faster(samples: np.ndarray, language: str | None, quick: bool = False) -> d
         samples.astype(np.float32) / 32768.0, language=language, initial_prompt=_name_hint(),
         condition_on_previous_text=False, vad_filter=False,
     )
-    segs = [{"text": s.text, "no_speech_prob": s.no_speech_prob} for s in segments]
+    segs = [{"text": s.text, "no_speech_prob": s.no_speech_prob, "avg_logprob": s.avg_logprob,
+             "compression_ratio": s.compression_ratio} for s in segments]
     return {"text": " ".join(s["text"] for s in segs), "language": info.language, "segments": segs}
 
 
@@ -206,9 +208,7 @@ async def transcribe(samples: np.ndarray, quick: bool = False) -> tuple[str, str
         result = await asyncio.to_thread(_transcribe, samples, None, quick)
         if result.get("language") not in LANGUAGES:  # short clips are often misdetected
             result = await asyncio.to_thread(_transcribe, samples, LANGUAGES[0], quick)
-    text = " ".join(
-        s["text"].strip() for s in result.get("segments", []) if s.get("no_speech_prob", 0) < 0.6
-    ).strip()
+    text = " ".join(s["text"].strip() for s in result.get("segments", []) if _reliable(s)).strip()
     if (any(h in text.lower() for h in _HALLUCINATIONS) or _words(text) == _words(_name_hint())
             or set(_words(text)) in _SILENCE_WORDS):
         text = ""  # invented on noise or silence, or the name hint echoed back
@@ -219,6 +219,32 @@ async def transcribe(samples: np.ndarray, quick: bool = False) -> tuple[str, str
     if text:
         _last_language = language
     return text, language
+
+
+LOOP_RATIO = 2.4  # Whisper's own limits: text that compresses this well is a loop,
+LOW_LOGPROB = -1.0  # and a segment it is this unsure of is a guess
+
+
+def _reliable(segment: dict) -> bool:
+    """A segment worth keeping: probably speech, read with some confidence, and not one of the loops Whisper
+    falls into on noise (« par par par… », « C'est... C'est... »)."""
+    text = segment.get("text", "")
+    return (segment.get("no_speech_prob", 0) < 0.6 and segment.get("avg_logprob", 0) >= LOW_LOGPROB
+            and segment.get("compression_ratio", 0) <= LOOP_RATIO and not _loops(text))
+
+
+def _loops(text: str) -> bool:
+    """The same word four times in a row, or the same short phrase three times: people do not speak like that,
+    Whisper does when it hears noise. Long text is also judged the way Whisper judges it, by how well it compresses."""
+    words = _words(text)
+    for size in range(1, 7):
+        needed = 4 if size == 1 else 3
+        for start in range(len(words) - size * needed + 1):
+            unit = words[start:start + size]
+            if all(words[start + k * size:start + (k + 1) * size] == unit for k in range(1, needed)):
+                return True
+    data = text.encode()
+    return len(data) > 60 and len(data) / len(zlib.compress(data)) > LOOP_RATIO
 
 
 def _plain(word: str) -> str:
