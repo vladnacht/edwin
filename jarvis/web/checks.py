@@ -203,7 +203,10 @@ async def whisper() -> dict:
     with wave.open(str(wav)) as w:
         samples = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
     started = time.monotonic()
-    heard, lang = await hearing.transcribe(samples)
+    try:
+        heard, lang = await hearing.transcribe(samples)
+    finally:
+        await hearing.rest(everything=True)  # the ear process started for this test is not kept by the web server
     seconds = time.monotonic() - started
     if not hearing.addresses_me(heard):
         return _fail(f"Entendu « {heard} » : le prénom n'a pas été reconnu.")

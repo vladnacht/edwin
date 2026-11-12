@@ -5,8 +5,8 @@ sentences that contain the assistant's name are sent to Claude — except during
 few seconds after a reply, when the conversation simply continues (unless the room is
 already talking: a television's next line is not the owner's answer).
 
-At rest he is on standby: the microphone and the small speech model, nothing else. Hearing his name wakes
-the rest (the full speech model, the Claude session) while the owner is still speaking; a closing phrase
+At rest he is on standby: the microphone and the keyword spotter (see wake.py), nothing else. Hearing his name
+wakes the rest (the speech process, the Claude session) while the owner is still speaking; a closing phrase
 (« merci, à tout à l'heure ») or a few idle minutes put it down again.
 """
 
@@ -24,13 +24,15 @@ from ..brain import Brain
 from ..config import settings
 from ..web import events
 from . import hearing, tts
-from .recorder import CLAP, Mic, record_utterance
+from . import wake as wake_word  # not `wake`: that is what hearing the name sets off, below
+from .recorder import CLAP, RATE, Mic, record_utterance
 from .tts import Speaker
 
 log = logging.getLogger("jarvis.voice")
 
 FOLLOW_UP_WINDOW = 5.0  # seconds after a reply during which the owner may continue without the name
 ROOM_MEMORY = 30.0  # speech near the Mac that was not for him, this recently: the room is talking (television, guests)
+TALK = 1.0  # seconds of speech in an utterance without his name for it to count as people talking
 ACK_DELAY = 1.8  # last resort: a neutral « Un instant, Monsieur. » if Claude has not said a word by then
 KEEP_ALIVE = 40.0  # during long work (a delegated task), say « Toujours en cours » this often
 CALL_WAIT = 6.0  # after « Monsieur ? », how long to wait for the actual request
@@ -72,6 +74,9 @@ class Room:
         return time.monotonic() - self._talked_at < ROOM_MEMORY
 
 
+room = Room()
+
+
 def _show_live(text: str) -> None:
     """Rewrite one dim terminal line with what is being heard right now."""
     width = shutil.get_terminal_size().columns - 4
@@ -87,19 +92,29 @@ def _looks_like_speech(text: str, language: str) -> bool:
 class LiveTranscript:
     """Transcribes an utterance while it is spoken, so the text is ready when the speaker stops.
 
-    Ambient speech is read with the small model (cheap, cool); the moment the assistant's name
-    shows up — or when he is expected to be addressed — the full model takes over.
+    On standby the keyword spotter listens for the name (or, without it, the small Whisper model reads the
+    room); the moment the name shows up — or when he is expected to be addressed — the full model takes over
+    and reads the whole utterance, the words said before the name included.
     """
 
     def __init__(self, expect_address: bool = False, on_name: Callable[[], None] | None = None) -> None:
-        self._on_name = on_name  # called once, as soon as the name is confirmed: time to wake what is asleep
+        self._on_name = on_name  # called once, as soon as the name is heard: time to wake what is asleep
         self._task: asyncio.Task | None = None
         self._covered = 0  # samples of speech already transcribed
         self._last_pass = 0.0
-        self._quick = hearing.has_quick_model() and not expect_address
+        self._detector = wake_word.Detector() if wake_word.active() and not expect_address else None
+        self._quick = self._detector is None and hearing.has_quick_model() and not expect_address
         self.text, self.language = "", "fr"
 
+    def _named(self) -> None:
+        if self._on_name:
+            self._on_name()
+
     def update(self, audio: np.ndarray, voiced_until: int) -> None:
+        if self._detector is not None and not self._detector.heard:
+            if not self._detector.feed(audio):
+                return  # nobody called him: nothing is transcribed
+            self._named()
         if not hearing.is_local():  # a cloud engine is transcribed once, at the end
             return
         # Ambient speech is re-read at most once a second and only after half a second of new speech:
@@ -118,8 +133,8 @@ class LiveTranscript:
             # The small model thinks it heard the name: one full pass confirms before the expensive mode starts.
             self.text, self.language = await hearing.transcribe(audio)
             self._quick = not hearing.addresses_me(self.text)
-            if not self._quick and self._on_name:
-                self._on_name()
+            if not self._quick:
+                self._named()
         if _looks_like_speech(self.text, self.language):
             _show_live(self.text)
             events.text("hearing", self.text)
@@ -127,6 +142,12 @@ class LiveTranscript:
     async def final(self, audio: np.ndarray, voiced_until: int) -> tuple[str, str]:
         if self._task:
             await self._task
+        if self._detector is not None and not self._detector.heard:
+            if not self._detector.feed(audio, final=True):  # the name may be the last word
+                if voiced_until >= TALK * RATE:
+                    room.heard_talk()  # people are talking, and not to him
+                return "", "fr"
+            self._named()
         if self._quick and not hearing.addresses_me(self.text):
             pass  # nobody called him: the cheap reading is all that is needed
         elif self._quick or self._covered < voiced_until:  # name heard, or speech went on after the last pass
@@ -261,7 +282,6 @@ async def _converse(brain: Brain, mic: Mic, wake: Callable[[], None]) -> None:
     loop = asyncio.get_running_loop()
     name = settings.assistant_name
     follow_up_until = 0.0
-    room = Room()
     while True:
         remaining = follow_up_until - loop.time()
         in_follow_up = remaining > 0

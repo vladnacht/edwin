@@ -4,17 +4,24 @@ Backends, chosen automatically unless HEARING is set:
 - mlx: Whisper on Apple Silicon (fastest; nothing leaves the Mac)
 - faster: Whisper via faster-whisper, CPU or NVIDIA GPU, any OS (nothing leaves the machine)
 - elevenlabs: ElevenLabs Scribe in the cloud (any machine, needs the ElevenLabs key)
+
+Local models are held by the ear, a process of its own (see ear.py): the worker never loads them, and ending
+that process is the only way MLX gives its memory back.
 """
 
 import asyncio
+import atexit
 import gc
 import importlib.util
 import io
+import json
 import logging
 import platform
 import re
+import subprocess
 import sys
 import time
+import types
 import unicodedata
 import wave
 import zlib
@@ -23,6 +30,8 @@ from difflib import SequenceMatcher
 import numpy as np
 
 from ..config import settings
+from ..paths import DATA
+from . import wake
 
 log = logging.getLogger("jarvis.hearing")
 
@@ -74,7 +83,22 @@ MLX_CACHE_MB = 64  # MLX keeps freed buffers for reuse, by default over a gigaby
 MLX_MEMORY_MB = 700
 
 
+def _stand_in_word_timing() -> None:
+    """mlx_whisper imports scipy and numba for word timestamps, which are never asked for here: measured, 1.6 s and
+    70 MB at each start of the ear. A stand-in takes the place of that one module, before mlx_whisper is imported."""
+    if "mlx_whisper" in sys.modules or "mlx_whisper.timing" in sys.modules:
+        return
+    stand_in = types.ModuleType("mlx_whisper.timing")
+
+    def add_word_timestamps(*args, **kwargs):
+        raise RuntimeError("word timestamps are not loaded")
+
+    stand_in.add_word_timestamps = add_word_timestamps
+    sys.modules["mlx_whisper.timing"] = stand_in
+
+
 def _mlx(samples: np.ndarray, language: str | None, quick: bool = False) -> dict:
+    _stand_in_word_timing()
     import mlx.core as mx
     import mlx_whisper
     from huggingface_hub import snapshot_download
@@ -131,9 +155,80 @@ def _elevenlabs(samples: np.ndarray, language: str | None, quick: bool = False) 
 _BACKENDS = {"mlx": _mlx, "faster": _faster, "elevenlabs": _elevenlabs}
 
 
+# ---- the ear: local models live in a process of their own (see ear.py) ----
+
+_IN_EAR = False  # True inside the ear process, where the models are held
+EAR_COMMAND = [sys.executable, "-m", "jarvis.voice.ear"]
+
+
+def _here() -> bool:
+    """Whether the models are held in this process: inside the ear, or with a cloud engine (nothing to hold)."""
+    return _IN_EAR or not is_local()
+
+
+class _Ear:
+    """The ear process, started on the first transcription and ended to give its memory back."""
+
+    def __init__(self) -> None:
+        self._process: subprocess.Popen | None = None
+        self.loaded: list[str] = []
+
+    def alive(self) -> bool:
+        return self._process is not None and self._process.poll() is None
+
+    def ask(self, request: dict, payload: bytes = b"") -> dict:
+        if not self.alive():
+            self._start()
+        process = self._process
+        try:
+            process.stdin.write(json.dumps(request).encode() + b"\n" + payload)
+            process.stdin.flush()
+            line = process.stdout.readline()
+        except OSError:
+            line = b""
+        if not line:
+            self.stop()
+            raise RuntimeError("le processus d'écoute s'est arrêté (voir data/logs/ear.log)")
+        reply = json.loads(line)
+        self.loaded = reply.get("loaded", [])
+        if "error" in reply:
+            raise RuntimeError(reply["error"])
+        return reply
+
+    def _start(self) -> None:
+        logs = DATA / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        with open(logs / "ear.log", "ab") as errors:
+            self._process = subprocess.Popen(EAR_COMMAND, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors)
+        self.loaded = []
+        log.info("ear started (pid %d)", self._process.pid)
+
+    def stop(self) -> None:
+        """Ends the process: it leaves when its input closes, and is terminated if it does not."""
+        process, self._process, self.loaded = self._process, None, []
+        if process is None:
+            return
+        try:
+            process.stdin.close()
+            process.wait(timeout=3)
+        except (OSError, subprocess.TimeoutExpired):
+            process.kill()
+            process.wait()
+        log.info("ear stopped")
+
+
+_ear = _Ear()
+atexit.register(_ear.stop)
+
+
 def _transcribe(samples: np.ndarray, language: str | None = None, quick: bool = False) -> dict:
     global _full_used
-    result = _BACKENDS[backend()](samples, language, quick)
+    if _here():
+        result = _BACKENDS[backend()](samples, language, quick)
+    else:
+        samples = np.ascontiguousarray(samples, dtype=np.int16)
+        result = _ear.ask({"op": "transcribe", "language": language, "quick": quick, "bytes": samples.nbytes},
+                          samples.tobytes())["result"]
     if not quick and is_local():
         _full_used = time.monotonic()
     return result
@@ -141,6 +236,8 @@ def _transcribe(samples: np.ndarray, language: str | None = None, quick: bool = 
 
 def loaded() -> list[str]:
     """Which local models hold memory right now: "quick", "full"."""
+    if not _here():
+        return list(_ear.loaded) if _ear.alive() else []
     if backend() == "mlx":
         holder = getattr(sys.modules.get("mlx_whisper.transcribe"), "ModelHolder", None)
         path = getattr(holder, "model_path", None) if getattr(holder, "model", None) is not None else None
@@ -161,6 +258,15 @@ def full_idle_for() -> float:
 def _release(everything: bool) -> bool:
     global _full_used
     held = loaded()
+    if not _here():
+        if not held or not (everything or "full" in held):
+            return False
+        if everything or wake.active():  # the small model is not needed on standby: the whole process goes
+            _ear.stop()
+        else:
+            _ear.ask({"op": "rest", "everything": False})
+        _full_used = 0.0
+        return True
     if backend() == "mlx":
         import mlx.core as mx
 
@@ -178,8 +284,9 @@ def _release(everything: bool) -> bool:
 
 
 async def rest(everything: bool = False) -> bool:
-    """Give the full model's memory back (it reloads in about a second the next time the name is heard);
-    with `everything`, the small one too. Never in the middle of a transcription. True if something was freed."""
+    """Give the full model's memory back (it reloads the next time the name is heard); with `everything`, the
+    small one too. With the spotter on standby, the ear process ends. Never in the middle of a transcription.
+    True if something was freed."""
     if not is_local():
         return False
     async with _busy:
@@ -192,13 +299,15 @@ def has_quick_model() -> bool:
 
 
 async def warm_up(full: bool = False) -> None:
-    """Load the small model, which listens for the name, before anyone speaks (and download it the first
-    time). The full model is loaded when the name is heard, not before — unless `full`."""
+    """Get ready to hear the name before anyone speaks: the spotter (downloaded the first time), or else the
+    small Whisper model. The full model is loaded when the name is heard, not before — unless `full`."""
     log.info("hearing backend: %s", backend())
+    spotter = await wake.prepare()
     if is_local():
         if full:
             await transcribe(np.zeros(16000, dtype=np.int16))
-        await transcribe(np.zeros(16000, dtype=np.int16), quick=True)
+        if not spotter:
+            await transcribe(np.zeros(16000, dtype=np.int16), quick=True)
 
 
 async def transcribe(samples: np.ndarray, quick: bool = False) -> tuple[str, str]:

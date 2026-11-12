@@ -303,7 +303,8 @@ def test_a_real_program_past_its_budget_is_ended(monkeypatch):
 
 @pytest.fixture
 def faster(monkeypatch):
-    """The portable speech backend with both models « loaded » (two plain objects)."""
+    """The portable speech backend with both models « loaded » (two plain objects), as the ear process holds them."""
+    monkeypatch.setattr(hearing, "_IN_EAR", True)
     monkeypatch.setattr(hearing, "backend", lambda: "faster")
     models = {settings.faster_whisper_quick_model: object(), settings.faster_whisper_model: object()}
     monkeypatch.setattr(hearing, "_faster_models", models)
@@ -458,6 +459,7 @@ def conversation(monkeypatch, name_edwin):
     monkeypatch.setattr(loop.events, "fire", lambda *a, **k: None)
     monkeypatch.setattr(loop.events, "text", lambda *a, **k: None)
     monkeypatch.setattr(loop, "_conversing_until", 0.0)
+    monkeypatch.setattr(loop, "room", loop.Room())
 
     def run(*sentences: str) -> tuple[list[str], list[bool]]:
         script, answered, follow_ups = list(sentences), [], []
