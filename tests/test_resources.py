@@ -444,3 +444,56 @@ def test_standby_puts_down_the_session_and_the_full_model(brain, faster):
 
     assert asyncio.run(scenario()) is False
     assert hearing.loaded() == ["quick"]
+
+
+# ---- a room that is already talking: only his name counts
+
+class Heard(Exception):
+    """Raised by the fake microphone when the scripted sentences are exhausted."""
+
+
+@pytest.fixture
+def conversation(monkeypatch, name_edwin):
+    """Runs the real conversation loop over scripted sentences; returns (what he answered, how each listen was made)."""
+    monkeypatch.setattr(loop.events, "fire", lambda *a, **k: None)
+    monkeypatch.setattr(loop.events, "text", lambda *a, **k: None)
+    monkeypatch.setattr(loop, "_conversing_until", 0.0)
+
+    def run(*sentences: str) -> tuple[list[str], list[bool]]:
+        script, answered, follow_ups = list(sentences), [], []
+
+        async def listen(mic, start_timeout, claps=False, expect_address=False, end_silence=0.6, on_name=None):
+            follow_ups.append(start_timeout != float("inf"))
+            if not script:
+                raise Heard
+            return script.pop(0), "fr"
+
+        async def answer(brain, text, language):
+            answered.append(text)
+            return "Bien, Monsieur.", type("S", (), {"first_sound_at": None})()
+
+        monkeypatch.setattr(loop, "_listen", listen)
+        monkeypatch.setattr(loop, "_answer", answer)
+        mic = type("Mic", (), {"drain": lambda self: None})()
+        with pytest.raises(Heard):
+            asyncio.run(loop._converse(object(), mic, lambda: None))
+        return answered, follow_ups
+
+    return run
+
+
+def test_in_a_quiet_room_the_conversation_goes_on_without_the_name(conversation):
+    answered, follow_ups = conversation("Edwin, quelle heure est-il ?", "Et à Paris ?")
+    assert answered == ["Edwin, quelle heure est-il ?", "Et à Paris ?"]
+    assert follow_ups == [False, True, True]
+
+
+def test_when_the_room_is_already_talking_every_sentence_needs_the_name(conversation):
+    answered, follow_ups = conversation(
+        "Les pilotes attaquent dans le virage, toujours rien à l'arrière.",  # the television, before he is called
+        "Edwin, quelle heure est-il ?",
+        "Il est italien je crois, et il y a plusieurs Français.",  # the television again, right after his reply
+        "Edwin, et à Paris ?",
+    )
+    assert answered == ["Edwin, quelle heure est-il ?", "Edwin, et à Paris ?"]
+    assert follow_ups == [False, False, False, False, False]  # no window opened for the next line of the television
