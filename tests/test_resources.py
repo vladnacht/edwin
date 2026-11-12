@@ -461,7 +461,7 @@ def conversation(monkeypatch, name_edwin):
     monkeypatch.setattr(loop, "_conversing_until", 0.0)
     monkeypatch.setattr(loop, "room", loop.Room())
 
-    def run(*sentences: str) -> tuple[list[str], list[bool]]:
+    def run(*sentences: str, silent: tuple[str, ...] = ()) -> tuple[list[str], list[bool]]:
         script, answered, follow_ups = list(sentences), [], []
 
         async def listen(mic, start_timeout, claps=False, expect_address=False, end_silence=0.6, on_name=None):
@@ -472,7 +472,7 @@ def conversation(monkeypatch, name_edwin):
 
         async def answer(brain, text, language):
             answered.append(text)
-            return "Bien, Monsieur.", type("S", (), {"first_sound_at": None})()
+            return "" if text in silent else "Bien, Monsieur.", type("S", (), {"first_sound_at": None})()
 
         monkeypatch.setattr(loop, "_listen", listen)
         monkeypatch.setattr(loop, "_answer", answer)
@@ -499,3 +499,19 @@ def test_when_the_room_is_already_talking_every_sentence_needs_the_name(conversa
     )
     assert answered == ["Edwin, quelle heure est-il ?", "Edwin, et à Paris ?"]
     assert follow_ups == [False, False, False, False, False]  # no window opened for the next line of the television
+
+
+def test_when_he_keeps_quiet_the_window_closes_and_the_room_counts_as_talking(conversation):
+    # 2026-11-12: the owner turned to a friend after a reply; each sentence came within the window, Claude rightly
+    # said nothing, yet every empty reply opened a new window: he listened to the whole conversation.
+    friend = "Regarde, ça c'est son interface actuelle."
+    answered, follow_ups = conversation(
+        "Edwin, quelle heure est-il ?",
+        friend,  # in the window, to someone else: he stays silent
+        "Je ne te parle pas.",
+        "Tu as déjà joué au billard ?",
+        silent=(friend,),
+    )
+    assert answered == ["Edwin, quelle heure est-il ?", friend]
+    assert follow_ups == [False, True, False, False, False]
+    assert loop.room.busy() and not loop.in_conversation()

@@ -305,6 +305,7 @@ async def _converse(brain: Brain, mic: Mic, wake: Callable[[], None]) -> None:
                 continue
             _conversing()
             called = hearing.is_name_only(text)
+        silent = False  # Claude chose to say nothing: the sentence was for someone else in the room
         try:
             if called:  # « Kairos ? », « Bonjour Kairos » or two claps: answer « Monsieur ? » and wait
                 await tts.answer_call(language)
@@ -319,7 +320,8 @@ async def _converse(brain: Brain, mic: Mic, wake: Callable[[], None]) -> None:
             print(f"vous › {text}")
             events.fire("thinking", text=text)
             reply, speaker = await _answer(brain, text, language)
-            print(f"{name.lower()} › {reply}")
+            silent = not reply.strip()
+            print(f"\033[2m{name.lower()} › (se tait : ce n'était pas pour lui)\033[0m" if silent else f"{name.lower()} › {reply}")
             events.fire("idle", reply=reply)
             if speaker.first_sound_at:
                 log.info("latency: first sound %.2fs after recording ended", speaker.first_sound_at - heard_at)
@@ -337,6 +339,10 @@ async def _converse(brain: Brain, mic: Mic, wake: Callable[[], None]) -> None:
             follow_up_until = 0.0
             await standby(brain)
             print("😴 En veille.")
+        elif silent:  # no new window: people are talking near him, and the next sentence for him needs his name
+            room.heard_talk()
+            follow_up_until = 0.0
+            _conversing(0)
         else:
             follow_up_until = 0.0 if room.busy() else loop.time() + FOLLOW_UP_WINDOW
             _conversing(FOLLOW_UP_WINDOW)
