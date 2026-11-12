@@ -11,7 +11,9 @@ the rest (the full speech model, the Claude session) while the owner is still sp
 
 import asyncio
 import logging
+import math
 import shutil
+import time
 from collections.abc import Callable
 
 import numpy as np
@@ -31,6 +33,27 @@ ACK_DELAY = 1.8  # last resort: a neutral « Un instant, Monsieur. » if Claude 
 KEEP_ALIVE = 40.0  # during long work (a delegated task), say « Toujours en cours » this often
 CALL_WAIT = 6.0  # after « Monsieur ? », how long to wait for the actual request
 VIGIL_EVERY = 20.0  # how often the idle timer of the full speech model is checked
+
+
+_conversing_until = 0.0  # time.monotonic() until which he is in a conversation
+
+
+def _conversing(seconds: float = math.inf) -> None:
+    """He is being spoken to (by default until told otherwise), or for `seconds` more."""
+    global _conversing_until
+    _conversing_until = time.monotonic() + seconds
+
+
+def in_conversation() -> bool:
+    return time.monotonic() < _conversing_until
+
+
+async def give_back(everything: bool = False) -> bool:
+    """How the voice gives memory back when the governor asks: never during a conversation. The model put down
+    there was loaded again a second later, peaked again, and was put down again (2026-11-12, every 10 s)."""
+    if in_conversation():
+        return False  # declined: the governor asks again at its next round
+    return await hearing.rest(everything)
 
 
 def _show_live(text: str) -> None:
@@ -167,6 +190,7 @@ def waker(brain: Brain) -> Callable[[], None]:
     pending: list[asyncio.Task] = []
 
     def wake() -> None:
+        _conversing()
         if brain.connected or any(not t.done() for t in pending):
             return
 
@@ -184,6 +208,7 @@ def waker(brain: Brain) -> Callable[[], None]:
 async def standby(brain: Brain) -> None:
     """Back to listening for the name only: the Claude session (and the browser with it) and the full speech
     model are put down. Both come back by themselves the next time he is called."""
+    _conversing(0)
     await brain.rest()
     await hearing.rest()
     log.info("standby")
@@ -237,7 +262,9 @@ async def _converse(brain: Brain, mic: Mic, wake: Callable[[], None]) -> None:
             addressed = hearing.addresses_me(text) or (in_follow_up and _looks_like_speech(text, language))
             if not addressed:
                 log.debug("ignored: %r", text)
+                _conversing(max(follow_up_until - loop.time(), 0))  # the name the small model thought it heard was not there
                 continue
+            _conversing()
             called = hearing.is_name_only(text)
         try:
             if called:  # « Kairos ? », « Bonjour Kairos » or two claps: answer « Monsieur ? » and wait
@@ -246,6 +273,7 @@ async def _converse(brain: Brain, mic: Mic, wake: Callable[[], None]) -> None:
                 events.fire("listening")
                 heard = await _listen(mic, start_timeout=CALL_WAIT, expect_address=True)
                 if not heard or not heard[0]:
+                    _conversing(0)  # called, then nothing: not a conversation
                     continue
                 text, language = heard
                 heard_at = loop.time()
@@ -272,3 +300,4 @@ async def _converse(brain: Brain, mic: Mic, wake: Callable[[], None]) -> None:
             print("😴 En veille.")
         else:
             follow_up_until = loop.time() + FOLLOW_UP_WINDOW
+            _conversing(FOLLOW_UP_WINDOW)

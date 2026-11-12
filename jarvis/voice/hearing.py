@@ -69,6 +69,9 @@ _mlx_paths: dict[str, str] = {}
 _faster_models: dict[str, object] = {}
 _full_used = 0.0  # when the full model last read something (time.monotonic), 0 while it is not loaded
 MLX_CACHE_MB = 64  # MLX keeps freed buffers for reuse, by default over a gigabyte of them: measured, 64 MB is as fast
+# What MLX may allocate while it reads: past it, it waits for finished work to free memory. Measured on a 20 s
+# utterance with the full model: the process peaks at 1.25 GB instead of 1.8, in the same 0.84 s (600 MB: 1.15 GB, 10 % slower).
+MLX_MEMORY_MB = 700
 
 
 def _mlx(samples: np.ndarray, language: str | None, quick: bool = False) -> dict:
@@ -79,6 +82,7 @@ def _mlx(samples: np.ndarray, language: str | None, quick: bool = False) -> dict
     repo = settings.whisper_quick_model if quick else settings.whisper_model
     if not _mlx_paths:
         mx.set_cache_limit(MLX_CACHE_MB * 1024 * 1024)
+        mx.set_memory_limit(MLX_MEMORY_MB * 1024 * 1024)
     if repo not in _mlx_paths:
         try:  # local copy when already downloaded, so a slow connection never delays a start
             _mlx_paths[repo] = snapshot_download(repo, local_files_only=True)

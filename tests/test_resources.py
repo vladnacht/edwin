@@ -53,6 +53,7 @@ def governed(monkeypatch):
     journal: list[dict] = []
     monkeypatch.setattr(resources, "_journal", journal.append)
     monkeypatch.setattr(resources, "BUDGETS", {"assistant": 1400, "cerveau": 450, "navigateur": 1000, "appel": 250})
+    monkeypatch.setattr(resources, "PERSIST", 0.0)  # these tests act at the first measure; the lasting rule has its own
 
     def make(budget_mb: int = 8000, **mb: float) -> tuple[Governor, FakeMeter, Clock, list[str]]:
         meter, clock, calls = FakeMeter(**mb), Clock(), []
@@ -185,6 +186,39 @@ def test_near_a_ceiling_it_is_watched_closely(governed):
     assert governor.near_a_ceiling()
 
 
+def test_a_peak_shorter_than_the_lasting_rule_is_ignored_and_a_lasting_overrun_is_not(governed, monkeypatch):
+    monkeypatch.setattr(resources, "PERSIST", 2.0)
+    governor, meter, clock, calls = governed(assistant=1850)  # a speech model loading: 1.8 GB for a fraction of a second
+    governor.manage("assistant", trim=governor.handler("trim"), stop=governor.handler("stop"))
+    assert check(governor) == []
+    meter.mb["assistant"] = 980
+    clock.now += 0.5
+    assert check(governor) == []
+    meter.mb["assistant"] = 1850  # a new peak starts the count again
+    clock.now += 0.5
+    assert check(governor) == []
+    clock.now += 1.5
+    assert check(governor) == [] and calls == []
+    clock.now += 0.5  # past its ceiling at every measure for two seconds: a real overrun
+    assert check(governor) == ["stop assistant (1850 MB pour un budget de 1400)"] and calls == ["stop"]
+
+
+def test_the_whole_over_its_budget_also_has_to_last(governed, monkeypatch):
+    monkeypatch.setattr(resources, "PERSIST", 2.0)
+    governor, meter, clock, calls = governed(budget_mb=2000, assistant=1300, navigateur=900)
+    governor.manage("navigateur", stop=governor.handler("navigateur"))
+    assert check(governor) == []
+    clock.now += 2
+    assert check(governor) == ["stop navigateur (l'ensemble est à 2200 MB pour un budget de 2000)"]
+
+
+def test_stopping_the_voice_is_not_told_to_the_brain(governed):
+    governor, meter, _, _ = governed(assistant=1600)
+    governor.manage("assistant", stop=governor.handler("stop"))
+    assert check(governor) == ["stop assistant (1600 MB pour un budget de 1400)"]
+    assert governor.take_notes() == []  # the speech model comes back by itself in a second: nothing to tell the owner
+
+
 def test_a_failing_handler_does_not_stop_the_governor(governed):
     governor, meter, _, _ = governed(navigateur=1200)
 
@@ -283,6 +317,15 @@ def test_resting_gives_back_the_full_model_and_keeps_the_one_that_listens_for_th
     assert hearing.loaded() == ["quick"] and hearing.full_idle_for() == 0.0
     assert asyncio.run(hearing.rest()) is False  # nothing left to give back
     assert asyncio.run(hearing.rest(everything=True)) is True and hearing.loaded() == []  # the last resort: the small one too
+
+
+def test_the_voice_keeps_its_models_during_a_conversation_and_gives_them_back_after(faster, monkeypatch):
+    monkeypatch.setattr(loop, "_conversing_until", 0.0)
+    loop._conversing()  # his name was just heard
+    assert asyncio.run(loop.give_back(everything=True)) is False  # declined: the governor asks again later
+    assert hearing.loaded() == ["quick", "full"]
+    loop._conversing(0)  # the conversation is over
+    assert asyncio.run(loop.give_back()) is True and hearing.loaded() == ["quick"]
 
 
 def test_a_cloud_engine_holds_nothing_to_give_back(monkeypatch):

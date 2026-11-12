@@ -32,6 +32,8 @@ MB = 1024 * 1024
 TOLERANCE = 1.1  # a part may go a tenth over its budget, never more
 EVERY = 5.0  # seconds between two measures (one costs about 20 ms: a look at the process table)
 NEAR, CLOSE_WATCH = 0.8, 0.5  # past eight tenths of a ceiling, measure twice a second: the tolerance is only a tenth
+PERSIST = 2.0  # past a ceiling at every measure for this long before anything is done: a model loading or a
+# transcription peaks for under a second, and stopping it for that only made it load again, and peak again
 COOLDOWN = 30.0  # a part that was asked to trim is not asked again before this long
 SETTLE = 10.0  # after stopping something, the time its memory takes to be given back: nothing more is stopped meanwhile
 SAMPLE_EVERY = 600.0  # a line in the journal this often even when nothing happens, to tune budgets later
@@ -42,6 +44,7 @@ JOURNAL = DATA / "logs" / "resources.jsonl"
 BUDGETS = {"assistant": 1400, "cerveau": 450, "navigateur": 1024, "appel": 250, "serveur": 200}
 LABELS = {"assistant": "Voix et écoute", "cerveau": "Cerveau", "navigateur": "Navigateur", "appel": "Appel Discord",
           "serveur": "Interface"}
+QUIET = ("assistant",)  # stopped without a word to the brain: the speech models come back by themselves in a second
 ENDED_BY_SIGNAL = ("navigateur", "appel")  # parts that are separate programs: without a gentler way, they are terminated
 SHED_ORDER = ("navigateur", "assistant", "cerveau")  # when the whole is over: what goes first
 
@@ -246,6 +249,7 @@ class Governor:
         self._clock = clock
         self._sampled_at = -1e9
         self._shed_at = -1e9
+        self._past_since: dict[str, float] = {}  # since when each part ("*" for the whole) is past its ceiling
         self.extra: Callable[[], dict] = dict
 
     def manage(self, part: str, trim: Action | None = None, stop: Action | None = None) -> None:
@@ -264,13 +268,17 @@ class Governor:
         """One round: measure, then act on what is over. Returns what was done (also journalled)."""
         self.parts = await asyncio.to_thread(self.meter.measure)
         done: list[str] = []
+        for name in set(self._past_since) - set(self.parts) - {"*"}:
+            del self._past_since[name]
         for part in self.parts.values():
+            if not self._lasting(part.name, part.state != "ok"):
+                continue
             if part.state == "over":
                 done += await self._act(part, "stop", f"{part.mb:.0f} MB pour un budget de {part.budget}")
             elif part.state == "tight":
                 done += await self._act(part, "trim", f"{part.mb:.0f} MB, au budget de {part.budget}")
         total = sum(p.mb for p in self.parts.values())
-        if total >= self.budget_mb:
+        if self._lasting("*", total >= self.budget_mb):
             kind = "stop" if total >= self.budget_mb * TOLERANCE else "trim"
             why = f"l'ensemble est à {total:.0f} MB pour un budget de {self.budget_mb}"
             settling = self._clock() - self._shed_at < SETTLE
@@ -285,6 +293,13 @@ class Governor:
             _journal({"total_mb": round(total), "budget_mb": self.budget_mb, "done": done,
                       "parts": {p.name: round(p.mb) for p in self.parts.values()}})
         return done
+
+    def _lasting(self, key: str, past: bool) -> bool:
+        """True once `key` has been past its ceiling at every measure for `PERSIST` seconds."""
+        if not past:
+            self._past_since.pop(key, None)
+            return False
+        return self._clock() - self._past_since.setdefault(key, self._clock()) >= PERSIST
 
     async def _act(self, part: Part, kind: str, why: str) -> list[str]:
         handlers = self._handlers.setdefault(part.name, _Handlers())
@@ -307,7 +322,7 @@ class Governor:
             return []
         label = LABELS.get(part.name, part.name)
         log.warning("%s %s: %s", "stopped" if kind == "stop" else "trimmed", part.name, why)
-        if kind == "stop":
+        if kind == "stop" and part.name not in QUIET:
             self.notes.append(f"{label} arrêté pour tenir le budget mémoire ({why}) ; il repart à la prochaine demande.")
         return [f"{kind} {part.name} ({why})"]
 

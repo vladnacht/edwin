@@ -60,7 +60,7 @@ async def voice() -> None:
     brain = Brain()
     # Every part has a memory ceiling; this is how each one gives memory back when it reaches it.
     governor = resources.governor = resources.Governor(resources.worker_meter())
-    governor.manage("assistant", trim=hearing.rest, stop=lambda: hearing.rest(everything=True))
+    governor.manage("assistant", trim=loop.give_back, stop=lambda: loop.give_back(everything=True))
     governor.manage("cerveau", stop=brain.rest)
     governor.manage("navigateur", stop=lambda: brain.browser(False))
     governor.extra = lambda: {"loaded": ", ".join(hearing.loaded()) or "none",
