@@ -8,7 +8,7 @@ from .paths import DATA
 
 SECRET_KEYS = {"CLAUDE_API_KEY", "ELEVENLABS_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "HF_TOKEN",
                "GOOGLE_CLIENT_SECRET", "GITHUB_CLIENT_SECRET", "NOTION_CLIENT_SECRET",
-               "DISCORD_BOT_TOKEN"}
+               "DISCORD_BOT_TOKEN", "LOCAL_MODEL_KEY"}
 
 _db = sqlite3.connect(DATA / "jarvis.db", check_same_thread=False)
 _db.execute(

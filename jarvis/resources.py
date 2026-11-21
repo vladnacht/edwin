@@ -20,6 +20,7 @@ import sys
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 import psutil
 
@@ -47,6 +48,11 @@ LABELS = {"assistant": "Voix et écoute", "cerveau": "Cerveau", "navigateur": "N
 QUIET = ("assistant",)  # stopped without a word to the brain: the speech models come back by themselves in a second
 ENDED_BY_SIGNAL = ("navigateur", "appel")  # parts that are separate programs: without a gentler way, they are terminated
 SHED_ORDER = ("navigateur", "assistant", "cerveau")  # when the whole is over: what goes first
+
+
+def budget_of(part: str, sessions: int = 1) -> int:
+    """A part's ceiling in MB. The brain's is per session: the conversation's, and one for each background mission."""
+    return BUDGETS.get(part, 0) * (max(sessions, 1) if part == "cerveau" else 1)
 
 
 def overall_budget(ram_mb: float) -> int:
@@ -88,6 +94,53 @@ def memory_of(process: psutil.Process) -> int:
         return int(process.memory_info().rss)
 
 
+# ---- the local model's server
+#
+# With a local model as the brain, the model lives in another program (LM Studio, Ollama), started by the owner.
+# It is measured and shown, beside the budget: it is not his to trim or stop, and it is far larger than he is.
+
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
+_listeners: dict[int, int] = {}  # port → pid of the program found listening on it
+
+
+def _listens(process: psutil.Process, port: int) -> bool:
+    try:
+        return any(c.status == psutil.CONN_LISTEN and c.laddr and c.laddr.port == port for c in process.net_connections(kind="tcp"))
+    except (psutil.Error, OSError):
+        return False  # another user's program, or gone
+
+
+def listening_on(port: int) -> psutil.Process | None:
+    """The program of this user that listens on a local port (about 15 ms the first time, then remembered)."""
+    known = _listeners.get(port)
+    if known and psutil.pid_exists(known) and _listens(process := psutil.Process(known), port):
+        return process
+    _listeners.pop(port, None)
+    for process in psutil.process_iter():
+        if _listens(process, port):
+            _listeners[port] = process.pid
+            return process
+    return None
+
+
+def local_server_mb(url: str) -> int | None:
+    """Memory of the local model's server: the program listening at this address and the ones it started. None
+    when it runs on another machine or is not running."""
+    address = urlsplit(url if "://" in url else f"http://{url}")
+    if address.hostname not in LOCAL_HOSTS or not address.port or not (server := listening_on(address.port)):
+        return None
+    total = 0
+    try:
+        for process in (server, *server.children(recursive=True)):
+            try:
+                total += memory_of(process)
+            except psutil.Error:
+                pass
+    except psutil.Error:
+        return None
+    return round(total / MB)
+
+
 def part_of(name: str, argv: list[str], parent: str) -> str:
     """Which part of the assistant a process belongs to. A child stays in its parent's part unless it is
     recognisably the start of another one. Only the program and its first arguments are read: the rest of a
@@ -127,6 +180,7 @@ class Meter:
     def __init__(self, root_pid: int | None = None, root_part: str = "assistant") -> None:
         self.root_pid, self.root_part = root_pid or os.getpid(), root_part
         self._known: dict[int, tuple[psutil.Process, str]] = {}  # pid → (handle, part)
+        self._sessions: set[int] = set()  # pids that start a brain session (a `claude` whose parent is not one)
 
     def tree(self) -> list[tuple[psutil.Process, str, bool]]:
         """Every live process of the assistant with its part, and whether it is seen for the first time."""
@@ -150,7 +204,10 @@ class Meter:
                 part = self.root_part
             else:
                 parent = family.get(process.ppid())
-                part = part_of(process.name(), process.cmdline(), place(parent) if parent else self.root_part)
+                above = place(parent) if parent else self.root_part
+                part = part_of(process.name(), process.cmdline(), above)
+                if part == "cerveau" and above != "cerveau":
+                    self._sessions.add(process.pid)
             known[process.pid] = (process, part)
             found.append((process, part, True))
             return part
@@ -161,6 +218,7 @@ class Meter:
             except psutil.Error:
                 continue  # it ended while being looked at
         self._known = known
+        self._sessions &= set(known)
         return found
 
     def measure(self) -> dict[str, Part]:
@@ -174,6 +232,8 @@ class Meter:
             entry.mb += memory / MB
             entry.cpu += 0.0 if new else cpu
             entry.processes += 1
+        if "cerveau" in parts:
+            parts["cerveau"].budget = budget_of("cerveau", len(self._sessions))
         return parts
 
     def processes(self, part: str) -> list[psutil.Process]:
@@ -200,12 +260,14 @@ def summary(parts: dict[str, Part], extra: dict | None = None) -> dict:
     """What the interface and the brain are shown."""
     host = machine()
     total = sum(p.mb for p in parts.values())
+    local = local_server_mb(settings.local_model_url) if settings.brain == "local" else None
     return {
         "total_mb": round(total), "budget_mb": overall_budget(host["ram_mb"]), "cpu": round(sum(p.cpu for p in parts.values()), 1),
         "machine": host,
         "parts": [{"id": p.name, "label": LABELS.get(p.name, p.name), "mb": round(p.mb), "budget_mb": p.budget,
                    "cpu": round(p.cpu, 1), "processes": p.processes, "state": p.state}
                   for p in sorted(parts.values(), key=lambda p: -p.mb)],
+        **({} if local is None else {"local_model_mb": local}),
         **(extra or {}),
     }
 
@@ -218,6 +280,9 @@ def describe(report: dict) -> str:
     for p in report["parts"]:
         budget = f" of {p['budget_mb']}" if p["budget_mb"] else ""
         lines.append(f"- {p['label']}: {p['mb']} MB{budget}, {p['cpu']} % CPU" + (" — over its budget" if p["state"] == "over" else ""))
+    if "local_model_mb" in report:
+        lines.append(f"Local model server: {report['local_model_mb']} MB, outside the budget (it belongs to LM Studio or Ollama, "
+                     "which the owner starts and stops himself).")
     for key, label in (("loaded", "Speech models loaded"), ("mode", "Mode")):
         if report.get(key):
             lines.append(f"{label}: {report[key]}")

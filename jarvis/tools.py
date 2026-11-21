@@ -189,9 +189,53 @@ async def resource_usage(args):
     return _ok(resources.describe(resources.governor.report()))
 
 
+@tool("start_mission", "Start a long piece of work in the background, in a session of its own, while you keep talking with the "
+      "owner: research, reading, writing, analysis, code, anything your tools, specialists and extensions can do EXCEPT what "
+      "needs the Mac's screen or the browser (those stay with you). Use it when the work would keep him waiting more than a "
+      "minute, or when he asks for several things at once. It returns at once: tell him it is under way; you are told when "
+      "it ends (and so is his phone). Two missions at most run together.",
+      {"goal": Annotated[str, "The whole task, self-contained: what to do, with which details, and what to bring back"]})
+async def start_mission(args):
+    from . import missions
+
+    if missions.manager is None:
+        return _err("Missions are only available while the assistant is running (not in this mode).")
+    started = missions.manager.start(args["goal"])
+    if isinstance(started, str):
+        return _err(started)
+    return _ok(f"Mission {started.id} started in the background.")
+
+
+@tool("list_missions", "The background missions: which are running, since when, and what the ended ones brought back.", {})
+async def list_missions(args):
+    from . import missions
+
+    return _ok(missions.manager.describe() if missions.manager else "No mission yet.")
+
+
+@tool("stop_mission", "Stop a background mission by its number (0 stops them all), when the owner asks.", {"id": int})
+async def stop_mission(args):
+    from . import missions
+
+    manager, wanted = missions.manager, int(args.get("id") or 0)
+    if manager is None:
+        return _err("No mission is running.")
+    stopped = await manager.stop_all() if wanted == 0 else [m for m in [await manager.stop(wanted)] if m]
+    if not stopped:
+        return _err(f"No running mission has the number {wanted}." if wanted else "No mission is running.")
+    return _ok(" ".join(f"Mission {m.id} stopped." for m in stopped))
+
+
 from . import tools_github, tools_google  # noqa: E402  (they only need the SDK and integrations)
 
-ALL_TOOLS = [*tools_google.TOOLS, *tools_github.TOOLS, stop_assistant, end_conversation, resource_usage, remember, forget, set_reminder, list_reminders, cancel_reminder, message_owner, call_owner,
+ALL_TOOLS = [*tools_google.TOOLS, *tools_github.TOOLS, stop_assistant, end_conversation, resource_usage, remember, forget, set_reminder, list_reminders, cancel_reminder, message_owner, call_owner, start_mission, list_missions, stop_mission,
              open_app, open_url, list_shortcuts, run_shortcut]
 server = create_sdk_mcp_server(SERVER_NAME, tools=ALL_TOOLS)
 tool_names = [f"mcp__{SERVER_NAME}__{t.name}" for t in ALL_TOOLS]
+
+# A background mission works alone: it starts no mission of its own, and what ends a conversation, turns the
+# assistant off or rings the owner's phone stays with the conversation.
+NOT_IN_A_MISSION = {"start_mission", "list_missions", "stop_mission", "stop_assistant", "end_conversation", "call_owner"}
+MISSION_TOOLS = [t for t in ALL_TOOLS if t.name not in NOT_IN_A_MISSION]
+mission_server = create_sdk_mcp_server(SERVER_NAME, tools=MISSION_TOOLS)
+mission_tool_names = [f"mcp__{SERVER_NAME}__{t.name}" for t in MISSION_TOOLS]

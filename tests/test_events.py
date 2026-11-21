@@ -86,3 +86,35 @@ def test_without_a_server_events_pause_for_fifteen_seconds(clock, monkeypatch):
     clock.advance(1.1)
     emit()
     assert len(client.posts) == 2
+
+
+class SlowClient:
+    """Each post takes a moment, the first one longest: unordered posts would arrive shuffled."""
+
+    def __init__(self) -> None:
+        self.posts: list[dict] = []
+        self.delay = 0.03
+
+    async def post(self, url, json):
+        delay, self.delay = self.delay, 0.0
+        await asyncio.sleep(delay)
+        self.posts.append(json)
+
+
+def test_lip_cues_are_posted_in_the_order_they_were_made(monkeypatch):
+    client = SlowClient()
+    monkeypatch.setattr(events, "_client", client)
+    monkeypatch.setattr(events, "_paused_until", 0.0)
+
+    async def scenario() -> None:
+        for f0 in (0, 50, 120):
+            events.voice(stream=1, f0=f0, at=10.0, env=[1], hiss=[0])
+        await asyncio.sleep(0.1)
+
+    asyncio.run(scenario())
+    assert [p["f0"] for p in client.posts] == [0, 50, 120]
+    assert all(p["kind"] == "voice" for p in client.posts)
+
+
+def test_lip_cues_outside_an_event_loop_are_dropped():
+    events.voice(stream=1, stop=1.0)  # no running loop (a plain call from a script): nothing to send with

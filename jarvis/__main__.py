@@ -52,7 +52,7 @@ async def chat() -> None:
 
 
 async def voice() -> None:
-    from . import outbox, resources, scheduler, tools, watch
+    from . import missions, outbox, resources, scheduler, tools, watch
     from .brain import Brain
     from .channels import imessage
     from .voice import hearing, loop, tts
@@ -61,7 +61,10 @@ async def voice() -> None:
     # Every part has a memory ceiling; this is how each one gives memory back when it reaches it.
     governor = resources.governor = resources.Governor(resources.worker_meter())
     governor.manage("assistant", trim=loop.give_back, stop=lambda: loop.give_back(everything=True))
-    governor.manage("cerveau", stop=brain.rest)
+    async def lighten() -> object:  # the brain is over its ceiling: a background mission gives way before the conversation
+        return await missions.manager.shed() or await brain.rest()
+
+    governor.manage("cerveau", stop=lighten)
     governor.manage("navigateur", stop=lambda: brain.browser(False))
     governor.extra = lambda: {"loaded": ", ".join(hearing.loaded()) or "none",
                               "mode": "awake" if brain.connected or "full" in hearing.loaded() else "standby"}
@@ -74,6 +77,16 @@ async def voice() -> None:
     box = outbox.Outbox(channels)
     tools.outbox = box.send if channels else None
     tools.caller = channels["discord"].call_in_background if "discord" in channels else None
+
+    async def mission_ended(mission: missions.Mission) -> None:  # the full report to the phone; without one, a word aloud
+        said = {"done": "est terminée", "failed": "a échoué"}.get(mission.state, mission.state)
+        print(f"🛰  mission {mission.id} {said}")
+        if channels:
+            await box.send(f"Mission {mission.id} {said} — « {mission.goal} »\n\n{mission.result}")
+        else:
+            await tts.say(f"{settings.owner_title or 'Monsieur'}, la mission {mission.id} {said}.")
+
+    missions.manager = missions.Missions(lambda: Brain(mission=True), mission_ended)
 
     async def remind(text: str) -> None:
         print(f"⏰ {text}")
@@ -121,6 +134,10 @@ async def voice() -> None:
         for task in (*listeners, alerts):
             if task:
                 task.cancel()
+        try:
+            await asyncio.wait_for(asyncio.shield(missions.manager.stop_all()), 5)
+        except (asyncio.CancelledError, Exception):
+            pass
         try:
             await asyncio.wait_for(asyncio.shield(brain.close()), 5)
         except (asyncio.CancelledError, Exception):

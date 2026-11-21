@@ -2,16 +2,17 @@
 
 import asyncio
 import logging
+import time
 from collections import deque
 from contextlib import asynccontextmanager
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .. import autostart, integrations, permissions, resources, settings_store
+from .. import autostart, extensions, integrations, permissions, resources, settings_store
 from ..config import settings
 from ..identity import TAGLINES
 from ..paths import ROOT, WEB_DIST
@@ -24,7 +25,7 @@ log = logging.getLogger("jarvis.web")
 EDITABLE = {
     "ASSISTANT_NAME", "OWNER_NAME", "OWNER_TITLE", "TIMEZONE", "CLAP_THRESHOLD",
     "CLAUDE_API_KEY", "CLAUDE_AUTH", "JARVIS_MODEL", "JARVIS_MODEL_ENGINEER", "JARVIS_MODEL_STRATEGIST", "JARVIS_MODEL_NAVIGATOR",
-    "JARVIS_EFFORT", "OPENAI_API_KEY", "GEMINI_API_KEY",
+    "JARVIS_EFFORT", "OPENAI_API_KEY", "GEMINI_API_KEY", "BRAIN", "LOCAL_MODEL_URL", "LOCAL_MODEL", "LOCAL_MODEL_KEY",
     "ELEVENLABS_API_KEY", "ELEVENLABS_VOICE_ID", "ELEVENLABS_VOICE_ID_FR", "ELEVENLABS_VOICE_ID_EN", "ELEVENLABS_MODEL",
     "HEARING", "WHISPER_MODEL", "WHISPER_QUICK_MODEL", "FASTER_WHISPER_MODEL", "FASTER_WHISPER_QUICK_MODEL", "HF_TOKEN",
     "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET",
@@ -50,11 +51,33 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="K.A.I.R.O.S.", lifespan=lifespan)
 
+OWN_NAMES = {"localhost", "127.0.0.1", "::1"}
+
+
+@app.middleware("http")
+async def own_page_only(request: Request, call_next):
+    """He is driven from his own page, on this machine. A request that changes something is refused when another
+    site's page sends it (its Origin) or when it reaches him under another name (its Host): since extensions,
+    such a request can make him run a command on this Mac."""
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        origin = request.headers.get("origin")
+        if request.url.hostname not in OWN_NAMES or (origin and urlsplit(origin).hostname not in OWN_NAMES):
+            return JSONResponse({"ok": False, "detail": "Demande refusée : elle ne vient pas de la page de l'assistant."}, status_code=403)
+    return await call_next(request)
+
 
 # ---------- state & live events ----------
 
 def _short_model(name: str) -> str:
     return name.replace("claude-", "").replace("-", " ").title()
+
+
+def who_thinks() -> dict:
+    """The model behind the conversation and behind each specialist: Claude's, or the one local model for all."""
+    if settings.brain == "local":
+        return dict.fromkeys(("brain", "engineer", "strategist", "navigator"), settings.local_model or "modèle local à choisir")
+    return {"brain": _short_model(settings.model), "engineer": _short_model(settings.model_engineer),
+            "strategist": _short_model(settings.model_strategist), "navigator": _short_model(settings.model_navigator)}
 
 
 _permissions_cache: tuple[float, list] | None = None
@@ -105,9 +128,7 @@ async def snapshot() -> dict:
                                 "connected": imessage["connected"], "account": imessage["account"]},
                                {"id": "discord", "label": "Discord", "configured": discord["configured"],
                                 "connected": discord["connected"], "account": discord["account"]}],
-            "system": {"brain": _short_model(settings.model), "engineer": _short_model(settings.model_engineer),
-                       "strategist": _short_model(settings.model_strategist),
-                       "navigator": _short_model(settings.model_navigator),
+            "system": {**who_thinks(),
                        "browser": "Playwright · Chrome, à la demande" if (ROOT / "node_modules" / ".bin" / "mcp-server-playwright").exists() else "non installé",
                        "hearing": checks.hearing_info().get("detail", "—"), "voice": settings.tts_model.replace("eleven_", "").replace("_", " ")}}
 
@@ -130,10 +151,25 @@ class Event(BaseModel):
     text: str | None = None
     value: float | None = None
     reply: str | None = None
+    # lip cues of the voice (kind "voice", see voice/lips.py): frames from `f0`, the first heard at `at`
+    stream: int | None = None
+    f0: int | None = None
+    at: float | None = None
+    env: list[int] | None = None
+    hiss: list[int] | None = None
+    marks: list[tuple[str, list[float]]] | None = None
+    stop: float | None = None
+
+
+CUE_FIELDS = {"stream", "f0", "at", "env", "hiss", "marks", "stop"}
 
 
 @app.post("/internal/event")
 async def event(ev: Event) -> dict:
+    if ev.kind == "voice":
+        # Relayed with the server's clock: the page places the cues by difference, whatever its own clock says.
+        await broadcast({"kind": "voice", **ev.model_dump(include=CUE_FIELDS, exclude_none=True), "now": time.time()})
+        return {"ok": True}
     if ev.kind == "level":
         live["level"] = ev.value or 0.0
     elif ev.kind in ("idle", "listening", "hearing", "thinking", "answering", "speaking"):
@@ -179,8 +215,7 @@ async def get_setup() -> dict:
     # Developer .env values show up too, so an existing installation is pre-filled.
     for key in PUBLIC:
         values.setdefault(key, _env_value(key))
-    secrets = {k: {"set": bool(saved.get(k) or _env_value(k)), "hint": _hint(saved.get(k) or _env_value(k))}
-               for k in settings_store.SECRET_KEYS}
+    secrets = {k: {"set": bool(saved.get(k)), "hint": _hint(saved.get(k, ""))} for k in settings_store.SECRET_KEYS}
     return {"values": values, "secrets": secrets, "configured": settings.setup_completed,
             "claude": await checks.claude_status(), "whisper": checks.whisper_status(),
             "hearing": checks.hearing_info()}
@@ -232,6 +267,53 @@ async def test(service: str) -> dict:
 @app.get("/api/voices")
 async def voices(q: str = "") -> dict:
     return await checks.list_voices(q)
+
+
+# ---------- extensions ----------
+
+class ExtensionBody(BaseModel):
+    name: str = ""  # empty for a new one: made from its label
+    label: str = ""
+    description: str = ""
+    kind: str = "stdio"
+    instructions: str = ""
+    command: str = ""
+    url: str = ""
+    path: str = ""
+    secrets: dict[str, str] = {}
+    model: str = ""
+    enabled: bool = True
+
+
+@app.get("/api/extensions")
+async def extensions_list() -> dict:
+    return {"extensions": [extensions.public(e) for e in extensions.everything()]}
+
+
+@app.post("/api/extensions")
+async def extensions_save(body: ExtensionBody) -> dict:
+    ext = extensions.Extension(**body.model_dump())
+    if why := extensions.save(ext):
+        return {"ok": False, "detail": why}
+    return {"ok": True, "name": ext.name}
+
+
+@app.delete("/api/extensions/{name}")
+async def extensions_delete(name: str) -> dict:
+    extensions.delete(name)
+    return {"ok": True}
+
+
+@app.post("/api/extensions/{name}/test")
+async def extensions_test(name: str) -> dict:
+    ext = extensions.get(name)
+    return await extensions.probe(ext) if ext else {"ok": False, "detail": "Extension inconnue."}
+
+
+@app.get("/api/local/models")
+async def local_models(url: str = "") -> dict:
+    """The models of the local server at this address (the saved one when empty)."""
+    return await checks.local_models(url)
 
 
 @app.post("/api/claude/login")
