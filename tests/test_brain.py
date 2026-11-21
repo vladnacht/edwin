@@ -11,9 +11,13 @@ def test_a_delegation_started_in_the_background_is_brought_back_to_the_foregroun
     assert asked["run_in_background"] is True  # the model's own input is left as it was
 
 
-def test_a_foreground_delegation_is_left_alone():
-    assert brain.keep_in_foreground({"subagent_type": "ingenieur", "prompt": "…"}) == {}
+def test_a_delegation_that_says_foreground_is_left_alone():
     assert brain.keep_in_foreground({"subagent_type": "ingenieur", "prompt": "…", "run_in_background": False}) == {}
+
+
+def test_a_delegation_that_does_not_say_is_put_in_the_foreground():
+    asked = {"subagent_type": "ingenieur", "prompt": "…"}
+    assert brain.keep_in_foreground(asked)["hookSpecificOutput"]["updatedInput"] == {**asked, "run_in_background": False}
 
 
 def test_the_computer_specialist_has_every_hand_and_eye():
