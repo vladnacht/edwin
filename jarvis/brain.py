@@ -247,6 +247,7 @@ class Brain:
             # the owner's extensions are specialists too; each carries its own server, started only while it works
             agents={**extensions.specialists(self.model if self.local else ""), **specialists(self.model if self.local else "")},
             mcp_servers=self._servers,
+            **extensions.plugins(),  # his plugins: loaded by the engine, their hooks off (see extensions.py)
             hooks={"PreToolUse": [HookMatcher(matcher="Agent|Task|mcp__playwright__.*", hooks=[self._before_tool], timeout=30)]},
             strict_mcp_config=True,
             setting_sources=[],  # keep the owner's own ~/.claude hooks, plugins and CLAUDE.md out

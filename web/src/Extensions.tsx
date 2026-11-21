@@ -1,22 +1,43 @@
 import { useEffect, useState } from "react";
-import { api, type Extension, type Result } from "./api";
+import { api, type Extension, type ExtensionDraft, type Result } from "./api";
 
 const KINDS: { id: Extension["kind"]; label: string; about: string }[] = [
   { id: "stdio", label: "Serveur MCP sur cette machine", about: "Un programme lancé par une commande, par exemple avec npx ou uvx." },
   { id: "http", label: "Serveur MCP distant", about: "Un service en ligne joint par son adresse." },
   { id: "agent", label: "Agent seul", about: "Un spécialiste défini par ses consignes, sans service derrière." },
+  { id: "plugin", label: "Plugin", about: "Un plugin Claude Code : un dossier avec ses skills, ses commandes, ses agents et ses serveurs MCP." },
 ];
 const MODELS = [["", "Par défaut"], ["claude-haiku-5-5", "Haiku 5.5"], ["claude-sonnet-5-5", "Sonnet 5.5"], ["claude-opus-5-5", "Opus 5.5"], ["claude-fable-5-1", "Fable 5.1"]];
-const EMPTY: Draft = { name: "", label: "", description: "", kind: "stdio", instructions: "", command: "", url: "", keys: "", model: "", enabled: true };
+const EMPTY: Draft = { name: "", label: "", description: "", kind: "stdio", instructions: "", command: "", url: "", path: "", keys: "", model: "", enabled: true };
 
 /** The form's own shape: keys are typed one per line, `NOM=valeur`. */
-type Draft = Omit<Extension, "secrets" | "specialist"> & { keys: string };
+type Draft = Omit<ExtensionDraft, "secrets"> & { keys: string };
 
 const toKeys = (text: string) => Object.fromEntries(
   text.split("\n").map((line) => line.trim()).filter((line) => line.includes("="))
     .map((line) => [line.slice(0, line.indexOf("=")).trim(), line.slice(line.indexOf("=") + 1).trim()]));
 
-/** Any MCP server or agent of the owner's own: listed, tried, added, removed. */
+const count = (list: string[], one: string) => `${list.length} ${one}${list.length > 1 ? "s" : ""}`;
+
+/** What a plugin brings, and what each part costs: nothing is left unsaid of what runs or weighs when it is not used. */
+function Provides({ e, name }: { e: Extension; name: string }) {
+  if (e.broken) return <div className="result bad">✗ {e.broken} {name} ne le charge plus.</div>;
+  const p = e.provides;
+  if (!p) return null;
+  const known = [...p.skills, ...p.commands];
+  const s = (list: string[]) => (list.length > 1 ? "s" : "");
+  return (
+    <ul className="provides">
+      {known.length > 0 && <li><b>{[p.skills.length > 0 && count(p.skills, "skill"), p.commands.length > 0 && count(p.commands, "commande")].filter(Boolean).join(" et ")}</b> ({known.join(", ")}) : lu{s(known)} par son spécialiste quand il démarre, environ {p.words.toLocaleString("fr-FR")} mots. Rien dans la conversation.</li>}
+      {p.servers.length > 0 && <li><b>{count(p.servers, "serveur")} MCP</b> ({p.servers.join(", ")}) : démarré{s(p.servers)} quand son spécialiste travaille, arrêté{s(p.servers)} dès qu'il a fini.</li>}
+      {p.agents.length > 0 && <li><b>{count(p.agents, "agent")}</b> ({p.agents.join(", ")}) : ajouté{s(p.agents)} aux spécialistes de {name}, comme le plugin {p.agents.length > 1 ? "les" : "le"} définit. Chacun pèse une ligne dans la conversation, à chaque tour.</li>}
+      {p.hooks.length > 0 && <li><b>{count(p.hooks, "hook")}</b> ({p.hooks.join(", ")}) : jamais exécuté{s(p.hooks)}. Un hook tournerait à chaque tour, que le plugin serve ou non.</li>}
+      {known.length + p.servers.length + p.agents.length + p.hooks.length === 0 && <li>Ce dossier ne contient ni skill, ni commande, ni agent, ni serveur.</li>}
+    </ul>
+  );
+}
+
+/** Any MCP server, agent or plugin of the owner's own: listed, tried, added, removed. */
 export function Extensions({ name, local }: { name: string; local: boolean }) {
   const [list, setList] = useState<Extension[] | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -28,9 +49,9 @@ export function Extensions({ name, local }: { name: string; local: boolean }) {
   useEffect(() => { reload(); }, []);
 
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft((d) => (d ? { ...d, [key]: value } : d));
-  const edit = (e: Extension) => {
+  const edit = ({ secrets, specialist: _s, provides: _p, broken: _b, ...e }: Extension) => {
     setSaved(null);
-    setDraft({ ...e, keys: Object.keys(e.secrets).map((k) => `${k}=`).join("\n") });
+    setDraft({ ...e, keys: Object.keys(secrets).map((k) => `${k}=`).join("\n") });
   };
   const save = async () => {
     if (!draft) return;
@@ -38,7 +59,7 @@ export function Extensions({ name, local }: { name: string; local: boolean }) {
     try {
       const { keys, ...rest } = draft;
       const r = await api.saveExtension({ ...rest, secrets: toKeys(keys) });
-      setSaved(r.ok ? { ok: true, detail: `${draft.label} est enregistré. ${name} le connaîtra à sa prochaine conversation après une veille, ou au redémarrage.` }
+      setSaved(r.ok ? { ok: true, detail: `${draft.label || "Le plugin"} est enregistré. ${name} le connaîtra à sa prochaine conversation après une veille, ou au redémarrage.` }
                     : { ok: false, detail: r.detail ?? "Échec de l'enregistrement." });
       if (r.ok) { setDraft(null); await reload(); }
     } finally { setBusy(""); }
@@ -47,7 +68,11 @@ export function Extensions({ name, local }: { name: string; local: boolean }) {
     setBusy(e.name);
     try { const r = await api.testExtension(e.name); setTried((t) => ({ ...t, [e.name]: r })); } finally { setBusy(""); }
   };
-  const toggle = async (e: Extension) => { await api.saveExtension({ ...e, secrets: Object.fromEntries(Object.keys(e.secrets).map((k) => [k, ""])), enabled: !e.enabled }); await reload(); };
+  const toggle = async (e: Extension) => {
+    const r = await api.saveExtension({ ...e, secrets: Object.fromEntries(Object.keys(e.secrets).map((k) => [k, ""])), enabled: !e.enabled });
+    setSaved(r.ok ? null : { ok: false, detail: r.detail ?? "Échec de l'enregistrement." });
+    await reload();
+  };
   const remove = async (e: Extension) => {
     if (!window.confirm(`Retirer ${e.label} ? Ses clés sont effacées de la base.`)) return;
     await api.deleteExtension(e.name);
@@ -55,6 +80,7 @@ export function Extensions({ name, local }: { name: string; local: boolean }) {
   };
 
   const kind = KINDS.find((k) => k.id === draft?.kind);
+  const plugin = draft?.kind === "plugin";
   return (
     <>
       <div className="card">
@@ -75,6 +101,7 @@ export function Extensions({ name, local }: { name: string; local: boolean }) {
                   </div>
                 </div>
                 <div className="hint">{e.description}{Object.keys(e.secrets).length > 0 && ` · clés : ${Object.keys(e.secrets).join(", ")}`}</div>
+                {e.kind === "plugin" && <Provides e={e} name={name} />}
                 {tried[e.name] && <div className={`result ${tried[e.name].ok ? "ok" : "bad"}`}>{tried[e.name].ok ? "✓" : "✗"} {tried[e.name].detail}</div>}
               </div>
             ))}
@@ -94,10 +121,15 @@ export function Extensions({ name, local }: { name: string; local: boolean }) {
             ))}
           </div>
           <div className="hint">{kind?.about}</div>
+          {plugin && (<>
+            <label htmlFor="ext-path">Dossier du plugin</label>
+            <input id="ext-path" type="text" value={draft.path} onChange={(e) => set("path", e.target.value)} placeholder="/Users/moi/plugins/mon-plugin" autoComplete="off" spellCheck={false} />
+            <div className="hint">Celui qui contient .claude-plugin/plugin.json. Un plugin apporte des consignes et des programmes écrits par quelqu'un d'autre, qui agissent sur cette machine avec vos droits et, pour ses agents, avec les outils de {name} : ne branchez que ce dont vous connaissez la provenance.</div>
+          </>)}
           <label htmlFor="ext-label">Nom</label>
-          <input id="ext-label" type="text" value={draft.label} onChange={(e) => set("label", e.target.value)} disabled={!!draft.name} placeholder="Linear, Notion, Relecteur…" autoComplete="off" />
+          <input id="ext-label" type="text" value={draft.label} onChange={(e) => set("label", e.target.value)} disabled={!!draft.name} placeholder={plugin ? "Vide : le nom du plugin" : "Linear, Notion, Relecteur…"} autoComplete="off" />
           <label htmlFor="ext-description">Quand s'en servir</label>
-          <input id="ext-description" type="text" value={draft.description} onChange={(e) => set("description", e.target.value)} placeholder="Les tickets et les projets de l'équipe : en créer, les lire, les mettre à jour." autoComplete="off" />
+          <input id="ext-description" type="text" value={draft.description} onChange={(e) => set("description", e.target.value)} placeholder={plugin ? "Vide : la description que le plugin donne de lui-même" : "Les tickets et les projets de l'équipe : en créer, les lire, les mettre à jour."} autoComplete="off" />
           <div className="hint">C'est cette phrase que {name} lit pour savoir à qui confier une demande.</div>
           {draft.kind === "stdio" && (<>
             <label htmlFor="ext-command">Commande</label>
@@ -112,7 +144,7 @@ export function Extensions({ name, local }: { name: string; local: boolean }) {
             <label htmlFor="ext-keys">{draft.kind === "http" ? "En-têtes et clés" : "Variables et clés"}</label>
             <textarea id="ext-keys" rows={3} value={draft.keys} onChange={(e) => set("keys", e.target.value)} spellCheck={false}
                       placeholder={draft.kind === "http" ? "Authorization=Bearer …" : "LINEAR_API_KEY=…"} />
-            <div className="hint">Une par ligne, NOM=valeur. Elles sont gardées chiffrées dans la base et ne sont jamais réaffichées{draft.name ? " : une valeur laissée vide garde celle déjà enregistrée" : ""}.</div>
+            <div className="hint">Une par ligne, NOM=valeur. {plugin && "Elles sont données aux serveurs MCP du plugin et remplacent ses ${NOM}. "}Elles sont gardées chiffrées dans la base et ne sont jamais réaffichées{draft.name ? " : une valeur laissée vide garde celle déjà enregistrée" : ""}.</div>
           </>)}
           <label htmlFor="ext-instructions">Consignes pour ce spécialiste (facultatif)</label>
           <textarea id="ext-instructions" rows={3} value={draft.instructions} onChange={(e) => set("instructions", e.target.value)} placeholder="Ce qu'il doit toujours faire, ou ne jamais faire." />

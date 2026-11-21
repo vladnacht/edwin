@@ -383,7 +383,7 @@ export function Settings({ snap, level, initial, notice, onClose }: Props) {
 
         {section === "extensions" && (
           <div className="section">
-            <header><h1>Ce qu'on lui branche</h1><p>N'importe quel serveur MCP, ou un agent à vous. {name} le confie à un spécialiste : le service démarre quand ce spécialiste travaille et s'arrête quand il a fini.</p></header>
+            <header><h1>Ce qu'on lui branche</h1><p>N'importe quel serveur MCP, un agent à vous, ou un plugin Claude Code. {name} le confie à un spécialiste : le service démarre quand ce spécialiste travaille et s'arrête quand il a fini.</p></header>
             <Extensions name={name} local={local} />
             {walk}
           </div>
@@ -463,7 +463,7 @@ function systems(data: SetupData, values: Record<string, string>, snap: Snapshot
     oreilles: { ok: ears, state: ears ? "prêtes" : "modèle absent", text: data.hearing?.detail ?? "Reconnaissance vocale." },
     vous: { ok: you, state: you ? "réglé" : "à régler", text: you ? `Il s'appelle ${values.ASSISTANT_NAME} et vous dit « ${values.OWNER_TITLE} ».` : "Son prénom et votre titre." },
     connexions: { ok: null, state: `${linked.length} sur ${links.length}`, text: linked.length ? `${linked.map((c) => c.label).join(", ")} ${linked.length > 1 ? "répondent" : "répond"}.` : "Aucune connexion pour l'instant : elles sont facultatives." },
-    extensions: { ok: null, state: "à la demande", text: "Serveurs MCP et agents, démarrés seulement quand il s'en sert." },
+    extensions: { ok: null, state: "à la demande", text: "Serveurs MCP, agents et plugins, démarrés seulement quand il s'en sert." },
     alertes: { ok: null, state: `${alerts} sur ${ALERT_KEYS.length}`, text: `Point du matin ${values.BRIEFING_TIME === "" ? "désactivé" : `à ${values.BRIEFING_TIME || "08:00"}`}.` },
     ressources: { ok: usage ? usage.total_mb <= usage.budget_mb : null, state: usage ? `${mb(usage.total_mb)} sur ${mb(usage.budget_mb)}` : "mesure…", text: `Un budget par partie. Veille après ${minutes(standby)} sans échange.` },
     permissions: { ok: perms.length ? granted === perms.length : null, state: perms.length ? `${granted} sur ${perms.length}` : "vérification…",

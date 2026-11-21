@@ -279,6 +279,7 @@ class ExtensionBody(BaseModel):
     instructions: str = ""
     command: str = ""
     url: str = ""
+    path: str = ""
     secrets: dict[str, str] = {}
     model: str = ""
     enabled: bool = True
@@ -291,7 +292,7 @@ async def extensions_list() -> dict:
 
 @app.post("/api/extensions")
 async def extensions_save(body: ExtensionBody) -> dict:
-    ext = extensions.Extension(**{**body.model_dump(), "name": body.name or extensions.slug(body.label)})
+    ext = extensions.Extension(**body.model_dump())
     if why := extensions.save(ext):
         return {"ok": False, "detail": why}
     return {"ok": True, "name": ext.name}

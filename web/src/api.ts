@@ -107,11 +107,16 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-/** An MCP server or an agent of the owner's own. `secrets` holds the names of its keys with a hint, never a value. */
+/** An MCP server, an agent or a plugin of the owner's own. `secrets` holds the names of its keys with a hint, never a value. */
 export interface Extension {
-  name: string; label: string; description: string; kind: "stdio" | "http" | "agent"; instructions: string;
-  command: string; url: string; secrets: Record<string, string>; model: string; enabled: boolean; specialist?: string;
+  name: string; label: string; description: string; kind: "stdio" | "http" | "agent" | "plugin"; instructions: string;
+  command: string; url: string; path: string; secrets: Record<string, string>; model: string; enabled: boolean; specialist?: string;
+  /** A plugin: what its folder brings (`words`: what its specialist reads each time it starts)… */
+  provides?: { plugin: string; version: string; skills: string[]; commands: string[]; agents: string[]; hooks: string[]; servers: string[]; words: number };
+  /** …or why the folder is not a plugin any more. */
+  broken?: string;
 }
+export type ExtensionDraft = Omit<Extension, "specialist" | "provides" | "broken">;
 
 export type Resources = {
   total_mb: number; budget_mb: number; cpu: number; mode: "stopped" | "standby" | "awake";
@@ -130,7 +135,7 @@ export const api = {
   test: (service: string) => call<Result>(`/api/test/${service}`, { method: "POST" }),
   voices: (q = "") => call<Result>(`/api/voices?q=${encodeURIComponent(q)}`),
   extensions: () => call<{ extensions: Extension[] }>("/api/extensions"),
-  saveExtension: (extension: Omit<Extension, "specialist">) =>
+  saveExtension: (extension: ExtensionDraft) =>
     call<{ ok: boolean; detail?: string; name?: string }>("/api/extensions", { method: "POST", body: JSON.stringify(extension) }),
   deleteExtension: (name: string) => call<{ ok: boolean }>(`/api/extensions/${encodeURIComponent(name)}`, { method: "DELETE" }),
   testExtension: (name: string) => call<Result>(`/api/extensions/${encodeURIComponent(name)}/test`, { method: "POST" }),
