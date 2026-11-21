@@ -3,6 +3,7 @@ import { api, type Resources, type Snapshot, type Status } from "./api";
 import { Head } from "./head/Head";
 import { useMotion } from "./prefs";
 import type { SectionId } from "./Settings";
+import type { VoiceTrack } from "./voice";
 
 const STATE: Record<Status, string> = {
   offline: "À l'arrêt", idle: "En veille", listening: "Il vous écoute", hearing: "Il vous écoute",
@@ -13,12 +14,17 @@ const FEED: Record<Status, string> = {
   thinking: "réflexion", answering: "réflexion", speaking: "parole",
 };
 const MODES = { stopped: "Arrêté", standby: "En veille", awake: "Éveillé" };
+/** The page's colour and rings follow the state too (styles.css, [data-state]). */
+const FEED_STATE: Record<Status, string> = {
+  offline: "offline", idle: "idle", listening: "listening", hearing: "listening", thinking: "thinking", answering: "thinking", speaking: "speaking",
+};
 const SHADES = ["var(--accent)", "var(--text)", "var(--accent-2)", "var(--accent-3)", "var(--dim)"];
 export const mb = (value: number) => (value >= 1024 ? `${(value / 1024).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} Go` : `${Math.round(value)} Mo`);
 
 interface Props {
   snap: Snapshot;
   level: React.MutableRefObject<number>;
+  voice: React.MutableRefObject<VoiceTrack>;
   onOpen: (section: SectionId) => void;
   refresh: () => void;
 }
@@ -72,7 +78,7 @@ function Words({ text }: { text: string }) {
   );
 }
 
-export function Home({ snap, level, onOpen, refresh }: Props) {
+export function Home({ snap, level, voice, onOpen, refresh }: Props) {
   const now = useClock();
   const usage = useResources();
   const [motion] = useMotion();
@@ -98,7 +104,7 @@ export function Home({ snap, level, onOpen, refresh }: Props) {
   const stateLabel = issue ? (issue.ears ? "Il ne vous entend pas" : "Quelque chose manque") : STATE[status].replace(/^Il /, `${name} `);
 
   return (
-    <div className={`home ${quiet ? "quiet" : ""} ${issue ? "troubled" : ""} ${motion !== "anime" ? "still" : ""}`}>
+    <div className={`home ${quiet ? "quiet" : ""} ${issue ? "troubled" : ""} ${motion !== "anime" ? "still" : ""}`} data-state={issue ? "troubled" : FEED_STATE[status]}>
       <header className="home-top">
         <div className="left">
           <div className="wordmark">{name.toUpperCase()}</div>
@@ -162,8 +168,8 @@ export function Home({ snap, level, onOpen, refresh }: Props) {
               <svg width="760" height="760" viewBox="0 0 760 760"><circle cx="380" cy="380" r="374" fill="none" stroke="var(--line-strong)" strokeWidth="7" strokeDasharray="1 12.05" /></svg>
               <i className="r3" /><i className="r4" /><i className="r5" />
             </div>
-            <Head status={status} level={level} motion={motion} trouble={issue ? (issue.ears ? "ears" : "all") : null}
-                  label={`Le visage de ${name} : ${stateLabel.toLowerCase()}`} />
+            <Head status={status} level={level} voice={voice} motion={motion} trouble={issue ? (issue.ears ? "ears" : "all") : null}
+                  label={`Le visage de ${name} : ${stateLabel.toLowerCase()}`} interactive />
           </div>
           <div className="said" aria-live="polite">
             {issue ? (<>

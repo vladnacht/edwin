@@ -566,7 +566,7 @@ function ResourcesSection({ usage, values, reload }: { usage: Resources | null; 
           </div>
           <div className="checks" style={{ marginTop: 10 }}>
             {MOTIONS.map((m) => <div key={m.id} className="check"><span>{m.label}</span><small>{m.detail}</small></div>)}
-            <div className="check"><span>En veille, à l'arrêt, fenêtre cachée</span><small>aucune image n'est calculée</small></div>
+            <div className="check"><span>À l'arrêt, fenêtre cachée</span><small>aucune image n'est calculée</small></div>
           </div>
         </div>
       </div>

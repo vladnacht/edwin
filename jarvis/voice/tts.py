@@ -1,10 +1,14 @@
 """ElevenLabs text-to-speech: live playback on the Mac, and audio files for iMessage."""
 
 import asyncio
+import base64
 import hashlib
 import logging
 import random
 import re
+import time
+from collections import deque
+from dataclasses import dataclass
 
 import numpy as np
 import sounddevice as sd
@@ -13,10 +17,39 @@ from elevenlabs.types import VoiceSettings
 
 from ..config import DATA, settings
 from ..web import events
+from .lips import Lips
 
 log = logging.getLogger("jarvis.tts")
 
 PCM_RATE = 24000
+WRITE_MAX = PCM_RATE * 2 // 10  # bytes per write at most (100 ms): cutting the voice short stays immediate
+# ElevenLabs' timed stream (letters aligned with the audio) starts 250–600 ms later than the plain one (measured
+# on 2026-11-12, eleven_flash_v2_5). A sentence asks for it only when that much audio will play before it anyway,
+# so neither the first sound nor the gaps between sentences grow; the others move the lips from the audio alone.
+TIMESTAMPS_SLACK = 1.5  # seconds of audio ahead of a sentence for it to be fetched with its letters
+SECONDS_PER_CHAR = 0.04  # speaking pace, rounded down (measured 0.042 s a character at the lively speed)
+
+
+@dataclass
+class Letters:
+    """ElevenLabs' alignment of a sentence's characters, in seconds from its first sample."""
+    chars: list[str]
+    starts: list[float]
+    ends: list[float]
+
+
+class Sentence(asyncio.Queue):
+    """One sentence's audio as it arrives (bytes, with its Letters when timed), then None."""
+
+    def __init__(self, chars: int = 0, timed: bool = False) -> None:
+        super().__init__()
+        self.chars, self.timed = chars, timed
+
+
+def _latency(out) -> float:
+    """The output latency PortAudio reports (28 ms on a MacBook), the delay between a write and the speakers."""
+    value = getattr(out, "latency", 0.03)
+    return float(value[-1] if isinstance(value, (tuple, list)) else value or 0.03)
 _clients: dict[str, AsyncElevenLabs] = {}
 
 
@@ -125,8 +158,10 @@ class Speaker:
         self._pending = ""
         self._started = False
         self._previous = ""  # the sentence before, so each one is voiced as a continuation, not a closing line
-        self._sentences: asyncio.Queue[asyncio.Queue[bytes | None] | None] = asyncio.Queue()
+        self._sentences: asyncio.Queue[Sentence | None] = asyncio.Queue()
         self._fetches: set[asyncio.Task] = set()
+        self._waiting_chars = 0  # characters of the sentences queued but not yet playing
+        self._lips: Lips | None = None  # the cues of the voice being played, for the face on the web page
         self.cancelled = False
         self._player = asyncio.create_task(self._play())
         self.first_sound_at: float | None = None  # loop time of the first audio played, for latency logs
@@ -160,31 +195,61 @@ class Speaker:
         await self._sentences.put(None)
         await self._player
 
+    def _ahead(self) -> float:
+        """Seconds of voice that will play before a sentence queued now: written audio, then the queued sentences."""
+        written = self._lips.ahead(time.time()) if self._lips else 0.0
+        return written + self._waiting_chars * SECONDS_PER_CHAR
+
     async def _enqueue(self, sentence: str) -> None:
         sentence = clean(sentence)
         if sentence:
             self._started = True
-            audio: asyncio.Queue[bytes | None] = asyncio.Queue()
+            # Only the Mac's player reads letters (the Discord call has its own player, which takes audio only).
+            timed = type(self)._play_all is Speaker._play_all and self._ahead() >= TIMESTAMPS_SLACK
+            audio = Sentence(len(sentence), timed)
             fetch = asyncio.create_task(self._fetch(sentence, self._previous, audio))
             self._fetches.add(fetch)
             fetch.add_done_callback(self._fetches.discard)
             self._previous = sentence
+            self._waiting_chars += len(sentence)
             await self._sentences.put(audio)
 
-    async def _fetch(self, sentence: str, previous: str, audio: asyncio.Queue[bytes | None]) -> None:
+    async def _fetch(self, sentence: str, previous: str, audio: asyncio.Queue[bytes | Letters | None]) -> None:
         try:
             async with _fetch_slots:
                 language = guess_language(sentence, self.language)
-                async for chunk in _client_for_now().text_to_speech.stream(
-                    voice_for(language), text=sentence, model_id=settings.tts_model,
-                    output_format=f"pcm_{PCM_RATE}", voice_settings=_voice_settings(),
-                    **({"previous_text": previous} if previous else {}), **_language(language),
-                ):
+                voice = voice_for(language)
+                options = dict(text=sentence, model_id=settings.tts_model, output_format=f"pcm_{PCM_RATE}",
+                               voice_settings=_voice_settings(), **({"previous_text": previous} if previous else {}),
+                               **_language(language))
+                if getattr(audio, "timed", False) and await self._fetch_timed(voice, options, audio):
+                    return
+                async for chunk in _client_for_now().text_to_speech.stream(voice, **options):
                     await audio.put(chunk)
         except Exception:
             log.exception("ElevenLabs failed to speak: %r", sentence)
         finally:
             await audio.put(None)
+
+    async def _fetch_timed(self, voice: str, options: dict, audio: asyncio.Queue[bytes | Letters | None]) -> bool:
+        """The sentence with its letters aligned on the audio; False if that stream failed before any sound
+        (the plain stream is then asked instead). A failure after the first sound is raised."""
+        sounded = False
+        try:
+            async for part in _client_for_now().text_to_speech.stream_with_timestamps(voice, **options):
+                aligned = part.alignment
+                if aligned and aligned.characters:
+                    await audio.put(Letters(list(aligned.characters), list(aligned.character_start_times_seconds),
+                                            list(aligned.character_end_times_seconds)))
+                if part.audio_base_64:
+                    sounded = True
+                    await audio.put(base64.b64decode(part.audio_base_64))
+        except Exception:
+            if sounded:
+                raise
+            log.warning("the timed voice failed, the plain one speaks instead", exc_info=True)
+            return False
+        return True
 
     async def _play(self) -> None:
         first = await self._sentences.get()  # take the voice only once there is something to say
@@ -193,24 +258,63 @@ class Speaker:
         async with _speaking:
             await self._play_all(first)
 
-    async def _play_all(self, audio: asyncio.Queue[bytes | None]) -> None:
+    async def _play_all(self, audio: asyncio.Queue[bytes | Letters | None] | None) -> None:
         out = sd.RawOutputStream(samplerate=PCM_RATE, channels=1, dtype="int16")
         out.start()
+        lips = self._lips = Lips(PCM_RATE, _latency(out))
+        pending: deque[bytes] = deque()  # audio received and measured, not yet written
+        finished = False
         try:
             while audio is not None:
+                chars = getattr(audio, "chars", 0)
+                lips.sentence()
                 carry = b""
-                while (chunk := await audio.get()) is not None:
-                    data = carry + chunk
+
+                def take(item: bytes | Letters | None) -> bool:
+                    """One item from the sentence's stream; False at its end."""
+                    nonlocal carry
+                    if item is None:
+                        return False
+                    if isinstance(item, Letters):
+                        lips.letters(item.chars, item.starts, item.ends)
+                        return True
+                    data = carry + item
                     even = len(data) - len(data) % 2  # int16 frames need whole byte pairs
                     carry = data[even:]
                     if even:
-                        if self.first_sound_at is None:
-                            self.first_sound_at = asyncio.get_running_loop().time()
-                            events.fire("speaking")
-                        events.level(_loudness(data[:even]))
-                        await asyncio.to_thread(out.write, data[:even])
+                        pending.append(data[:even])
+                        lips.heard(data[:even])
+                    return True
+
+                streaming = True
+                while streaming or pending:
+                    if not pending:
+                        streaming = take(await audio.get())
+                    while streaming and not audio.empty():  # what already arrived is measured before it plays
+                        streaming = take(audio.get_nowait())
+                    if not pending:
+                        continue
+                    data = pending.popleft()
+                    while pending and len(data) + len(pending[0]) <= WRITE_MAX:
+                        data += pending.popleft()
+                    if len(data) > WRITE_MAX:  # the timed stream comes in half seconds
+                        pending.appendleft(data[WRITE_MAX:])
+                        data = data[:WRITE_MAX]
+                    if self.first_sound_at is None:
+                        self.first_sound_at = asyncio.get_running_loop().time()
+                        events.fire("speaking")
+                    self._waiting_chars -= chars  # from its first sound, a sentence is counted by the clock
+                    chars = 0
+                    events.level(_loudness(data))
+                    lips.before_write(len(data) // 2, time.time())
+                    await asyncio.to_thread(out.write, data)
+                self._waiting_chars -= chars  # a sentence that never sounded (ElevenLabs failed)
                 audio = await self._sentences.get()
+            lips.flush()
+            finished = True
         finally:
+            if not finished:
+                lips.stop()
             # `stop` waits for queued audio to finish playing; cut short, `abort` drops it at once
             await asyncio.to_thread(out.abort if self.cancelled else out.stop)
             out.close()
@@ -251,13 +355,21 @@ async def _play_pcm(pcm: bytes) -> None:
         events.fire("speaking")
         out = sd.RawOutputStream(samplerate=PCM_RATE, channels=1, dtype="int16")
         out.start()
+        lips = Lips(PCM_RATE, _latency(out))
+        finished = False
         try:
-            step = PCM_RATE * 2 // 10  # 100 ms slices, so the globe follows the voice
-            for i in range(0, len(pcm) - len(pcm) % 2, step):
-                chunk = pcm[i:i + step]
+            pcm = pcm[:len(pcm) - len(pcm) % 2]
+            lips.heard(pcm)  # the whole phrase is known: its cues go out in one event, with the first slice
+            for i in range(0, len(pcm), WRITE_MAX):  # 100 ms slices, so the face follows the voice
+                chunk = pcm[i:i + WRITE_MAX]
                 events.level(_loudness(chunk))
+                lips.before_write(len(chunk) // 2, time.time())
                 await asyncio.to_thread(out.write, chunk)
+            lips.flush()
+            finished = True
         finally:
+            if not finished:
+                lips.stop()
             await asyncio.to_thread(out.stop)
             out.close()
 

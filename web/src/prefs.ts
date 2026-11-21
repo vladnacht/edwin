@@ -3,8 +3,8 @@ import { useEffect, useState } from "react";
 /** How much the head may move: all of it, a slow version, or one still picture per state. */
 export type Motion = "anime" | "econome" | "fixe";
 export const MOTIONS: { id: Motion; label: string; detail: string }[] = [
-  { id: "anime", label: "Animé", detail: "jusqu’à 24 images par seconde en conversation" },
-  { id: "econome", label: "Économe", detail: "8 images par seconde au plus, tête et anneaux immobiles" },
+  { id: "anime", label: "Animé", detail: "au plus 15 images par seconde au repos, 24 en conversation, 30 quand il parle" },
+  { id: "econome", label: "Économe", detail: "8 images par seconde au plus, anneaux immobiles" },
   { id: "fixe", label: "Image fixe", detail: "une image par état, aucun mouvement" },
 ];
 

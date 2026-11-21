@@ -6,7 +6,7 @@ import { Settings, type SectionId } from "./Settings";
 import { useLive } from "./useLive";
 
 export function App() {
-  const { snap, setSnap, level, ready } = useLive();
+  const { snap, setSnap, level, voice, ready } = useLive();
   const [settings, setSettings] = useState<{ open: boolean; section: SectionId; notice: Notice | null }>({ open: false, section: "overview", notice: null });
   const refresh = () => api.state().then(setSnap);
 
@@ -36,7 +36,7 @@ export function App() {
     <div className="app">
       {settings.open
         ? <Settings snap={snap} level={level} initial={settings.section} notice={settings.notice} onClose={closeSettings} />
-        : <Home snap={snap} level={level} onOpen={openSettings} refresh={refresh} />}
+        : <Home snap={snap} level={level} voice={voice} onOpen={openSettings} refresh={refresh} />}
     </div>
   );
 }

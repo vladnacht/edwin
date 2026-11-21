@@ -1,5 +1,6 @@
-/* Phosphore: graphite and one phosphor green. Fonts ship with the page (Geist, SIL Open Font License), nothing is
-   fetched from the network. */
+/* Ultraviolet: deep violets lit by one UV glow, the lit parts of the hologram fluorescent orchid, a coral alert.
+   Every colour is a token below (values from OKLCH); nothing else in the interface names a colour. Fonts ship with
+   the page (Geist, SIL Open Font License), nothing is fetched from the network. */
 @font-face {
   font-family: "Geist"; font-style: normal; font-display: swap; font-weight: 100 900;
   src: url("@fontsource-variable/geist/files/geist-latin-wght-normal.woff2") format("woff2-variations");
@@ -17,22 +18,36 @@
 }
 
 :root {
-  --bg: #0A0C0B;
-  --surface: #111413;
-  --surface-2: #181C1A;
-  --ring: #1E2320;
-  --line: #272C29;
-  --line-strong: #3A413D;
-  --text: #EEF2EA;
-  --text-2: #9BA49C;
-  --dim: #6F7972;
-  --white: #FFFFFF;
-  --accent: #C8F53C;
-  --accent-2: #8FB02B;
-  --accent-3: #5B701C;
-  --alert: #FF6B57;
+  --bg: #0B0719;          /* oklch(0.145 0.04 292) */
+  --surface: #140D27;     /* oklch(0.185 0.05 292) */
+  --surface-2: #1E1636;   /* oklch(0.23 0.06 292) */
+  --ring: #211A3A;        /* oklch(0.245 0.06 292) */
+  --ring-2: #18122C;      /* oklch(0.205 0.05 292) */
+  --ring-3: #120D24;      /* oklch(0.18 0.045 292) */
+  --line: #2F264E;        /* oklch(0.3 0.07 292) */
+  --line-strong: #5A4A8D; /* oklch(0.46 0.11 292) */
+  --text: #F5F1FE;        /* oklch(0.965 0.018 300) */
+  --text-2: #BEB4DA;      /* oklch(0.79 0.055 298) */
+  --dim: #9082B8;         /* oklch(0.64 0.08 296) */
+  --white: #FEF7FF;       /* oklch(0.985 0.02 310) */
+  --accent: #BD8CFF;      /* oklch(0.74 0.18 300): the UV light */
+  --accent-2: #9162F5;    /* oklch(0.62 0.21 294) */
+  --accent-3: #613EBE;    /* oklch(0.48 0.19 290) */
+  --uv: #F199EE;          /* oklch(0.8 0.15 328): what fluoresces under it */
+  --alert: #FF7670;       /* oklch(0.73 0.17 25) */
   --ok: var(--accent);
   --bad: var(--alert);
+  --glow: color-mix(in oklab, var(--accent) 50%, transparent);
+  --glow-soft: color-mix(in oklab, var(--accent-2) 20%, transparent);
+  --atmosphere: color-mix(in oklab, var(--accent-3) 26%, transparent);
+  /* the hologram (read by the canvas, so plain colours): its lines, its lit parts, eyes and teeth, asleep, and its
+     faces, the background a little translucent so that the far lines show through */
+  --holo-line: var(--accent);
+  --holo-hot: var(--uv);
+  --holo-white: var(--white);
+  --holo-off: #8880A1;    /* oklch(0.62 0.05 296) */
+  --holo-fill: #0B0719E0; /* --bg at 88 % */
+  --holo-glow: color-mix(in oklab, var(--accent) 60%, transparent);
   --ui: "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   color-scheme: dark;
@@ -41,11 +56,13 @@
 * { box-sizing: border-box; }
 html, body, #root { min-height: 100%; margin: 0; }
 html { height: 100%; }
-body { background: var(--bg); color: var(--text); font-family: var(--ui); font-size: 15px; line-height: 1.45; -webkit-font-smoothing: antialiased; }
+body { background: var(--bg); color: var(--text); font-family: var(--ui); font-size: 15px; line-height: 1.45; -webkit-font-smoothing: antialiased; caret-color: var(--accent); }
 button, input, select { font: inherit; }
-a { color: var(--text); }
+a { color: var(--text); text-underline-offset: 3px; }
 a:hover { color: var(--accent); }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; box-shadow: 0 0 0 5px var(--glow-soft); }
+::selection { background: var(--accent-3); color: var(--white); }
+* { scrollbar-color: var(--line-strong) transparent; scrollbar-width: thin; }
 .app { min-height: 100vh; display: flex; flex-direction: column; }
 
 /* ---------- pieces used everywhere ---------- */
@@ -57,9 +74,10 @@ a:hover { color: var(--accent); }
   border-radius: 999px; border: 1px solid var(--line-strong); background: transparent; color: var(--text);
   font-size: 14.5px; text-decoration: none; cursor: pointer; white-space: nowrap;
 }
-.btn:hover { border-color: var(--text-2); color: var(--text); }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--bg); font-weight: 600; }
-.btn.primary:hover { color: var(--bg); filter: brightness(1.06); }
+.btn { transition: border-color 0.15s, box-shadow 0.2s, filter 0.15s; }
+.btn:hover { border-color: var(--accent); color: var(--text); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--bg); font-weight: 600; box-shadow: 0 6px 22px -8px var(--glow); }
+.btn.primary:hover { color: var(--bg); filter: brightness(1.08); box-shadow: 0 8px 28px -6px var(--glow); }
 .btn.ghost { border-color: transparent; color: var(--text-2); }
 .btn.small { min-height: 44px; padding: 0 14px; font-size: 13.5px; }
 .btn.on { border-color: var(--accent); color: var(--accent); }
@@ -67,7 +85,7 @@ a:hover { color: var(--accent); }
 .dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--accent); }
 .dot.off { background: transparent; border: 1px solid var(--text-2); }
 .dot.bad { background: transparent; border: 2px solid var(--alert); border-radius: 0; }
-.dot.live { animation: pulse 1.6s ease-in-out infinite; }
+.dot.live { animation: pulse 1.6s ease-in-out infinite; box-shadow: 0 0 10px var(--glow); }
 @keyframes pulse { 50% { opacity: 0.35; } }
 @keyframes turn { to { transform: rotate(360deg); } }
 @keyframes back { to { transform: rotate(-360deg); } }
@@ -87,7 +105,8 @@ a:hover { color: var(--accent); }
 .swatch { width: 9px; height: 9px; flex: none; border-radius: 2px; }
 
 /* ---------- the home page ---------- */
-.home { position: relative; overflow: clip; min-height: 100vh; padding: 24px 32px; display: flex; flex-direction: column; gap: 12px; }
+.home { position: relative; overflow: clip; min-height: 100vh; padding: 24px 32px; display: flex; flex-direction: column; gap: 12px;
+        background: radial-gradient(ellipse 70% 55% at 50% 38%, var(--atmosphere), transparent 72%), var(--bg); }
 .home-top { position: relative; z-index: 1; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px 16px; }
 .home-top .left, .home-top .right { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; }
 .home-top .tagline { font-size: 13.5px; color: var(--text-2); }
@@ -96,13 +115,37 @@ a:hover { color: var(--accent); }
 .stage { position: relative; display: flex; flex-direction: column; align-items: center; min-width: 0; }
 .bust { position: relative; width: min(500px, 100%); aspect-ratio: 640 / 720; }
 .head { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.home .head { filter: drop-shadow(0 0 6px var(--holo-glow)); touch-action: manipulation; }
+/* the UV lamp behind him, brighter as he wakes; scan lines over him, and a slow band of light going down */
+.stage::before { content: ""; position: absolute; left: 50%; top: 34%; width: min(720px, 130%); aspect-ratio: 1; translate: -50% -50%; pointer-events: none;
+                 background: radial-gradient(closest-side, var(--glow-soft), transparent); opacity: 0.55; transition: opacity 0.6s cubic-bezier(0.16, 1, 0.3, 1); }
+.home[data-state="listening"] .stage::before, .home[data-state="speaking"] .stage::before { opacity: 1; }
+.home[data-state="thinking"] .stage::before { opacity: 0.8; }
+.home[data-state="offline"] .stage::before, .home[data-state="troubled"] .stage::before { opacity: 0.12; }
+.home .bust::after, .home .bust::before { content: ""; position: absolute; pointer-events: none; z-index: 1;
+                                          mask-image: radial-gradient(ellipse 50% 50% at 50% 50%, black 55%, transparent 100%); }
+.home .bust::after { inset: 0; background: repeating-linear-gradient(to bottom, transparent 0 2px, var(--holo-fill) 2px 3px); opacity: 0.32; }
+.home .bust::before { inset: 0 0 auto; height: 14%; opacity: 0; background: linear-gradient(to bottom, transparent, var(--glow-soft), transparent); }
+.home:not(.still):not(.quiet):not(.troubled) .bust::before { animation: sweep 7s linear infinite; }
+@keyframes sweep { 0% { transform: translateY(-20%); opacity: 0; } 10%, 85% { opacity: 1; } 100% { transform: translateY(640%); opacity: 0; } }
+.ripples { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
+.ripples i { position: absolute; width: 190px; height: 190px; border-radius: 50%; border: 1px solid var(--accent); box-shadow: 0 0 22px var(--holo-glow), inset 0 0 16px var(--glow-soft); }
 .rings { position: absolute; left: 50%; top: 44%; width: 0; height: 0; pointer-events: none; }
 .rings i { position: absolute; border-radius: 50%; border: 1px solid var(--ring); }
 .rings .r1 { left: -310px; top: -310px; width: 620px; height: 620px; }
 .rings .r2 { left: -350px; top: -350px; width: 700px; height: 700px; border-color: transparent; border-top-color: var(--accent); animation: turn 38s linear infinite; }
 .rings .r3 { left: -440px; top: -440px; width: 880px; height: 880px; border-color: transparent; border-left-color: var(--line-strong); border-bottom-color: var(--line-strong); animation: back 90s linear infinite; }
-.rings .r4 { left: -540px; top: -540px; width: 1080px; height: 1080px; border-color: #171B19; }
-.rings .r5 { left: -700px; top: -700px; width: 1400px; height: 1400px; border-color: #141816; }
+.rings .r4 { left: -540px; top: -540px; width: 1080px; height: 1080px; border-color: var(--ring-2); }
+.rings .r5 { left: -700px; top: -700px; width: 1400px; height: 1400px; border-color: var(--ring-3); }
+.rings .r2 { transition: border-color 0.4s; }
+/* each state has its rings: slow at rest, quick and lit when he listens, quicker still when he thinks, fluorescent when he speaks */
+.home[data-state="idle"] .rings .r2 { border-top-color: var(--accent-3); }
+.home[data-state="listening"] .rings .r2 { animation-duration: 14s; filter: drop-shadow(0 0 6px var(--glow)); }
+.home[data-state="listening"] .rings .r1 { border-color: var(--line); }
+.home[data-state="thinking"] .rings .r2 { animation-duration: 6s; border-top-color: var(--accent-2); border-right-color: var(--accent-3); }
+.home[data-state="thinking"] .rings .r3 { animation-duration: 30s; border-left-color: var(--accent-3); border-bottom-color: var(--accent-3); }
+.home[data-state="thinking"] .rings svg { animation-duration: 50s; }
+.home[data-state="speaking"] .rings .r2 { border-top-color: var(--uv); animation-duration: 22s; filter: drop-shadow(0 0 6px var(--glow)); }
 .rings svg { position: absolute; left: -380px; top: -380px; animation: back 160s linear infinite; }
 .home.quiet .rings .r2, .home.quiet .rings .r3, .home.quiet .rings svg, .home.still .rings i, .home.still .rings svg, .home.still .dot.live { animation: none; }
 .home.quiet .rings .r2 { border-top-color: var(--line-strong); }
@@ -128,14 +171,15 @@ a:hover { color: var(--accent); }
 .home-bottom { position: relative; z-index: 1; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 16px; font-size: 14px; color: var(--text-2); }
 
 /* ---------- the settings ---------- */
-.settings { min-height: 100vh; padding: 24px 32px 32px; display: flex; flex-direction: column; gap: 22px; }
+.settings { min-height: 100vh; padding: 24px 32px 32px; display: flex; flex-direction: column; gap: 22px;
+            background: radial-gradient(ellipse 60% 40% at 18% 0%, var(--atmosphere), transparent 70%), var(--bg); }
 .settings-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px 16px; }
 .settings-top .left { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; }
 .settings-body { flex: 1; display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 28px; align-items: start; }
 .rail { display: flex; flex-direction: column; gap: 2px; position: sticky; top: 24px; }
 .rail button { min-height: 44px; display: flex; align-items: center; gap: 14px; padding: 0 14px; border: 0; border-radius: 10px; background: transparent; color: var(--text-2); font-size: 15px; text-align: left; cursor: pointer; }
 .rail button:hover { color: var(--text); }
-.rail button.on { background: var(--surface-2); color: var(--text); font-weight: 600; }
+.rail button.on { background: var(--surface-2); color: var(--text); font-weight: 600; box-shadow: inset 0 0 0 1px var(--line); }
 .rail button .num { font-family: var(--mono); font-size: 12.5px; font-weight: 400; width: 18px; }
 .rail button.on .num { color: var(--accent); }
 .rail button .name { flex: 1; }
