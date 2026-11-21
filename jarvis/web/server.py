@@ -195,8 +195,7 @@ async def get_setup() -> dict:
     # Developer .env values show up too, so an existing installation is pre-filled.
     for key in PUBLIC:
         values.setdefault(key, _env_value(key))
-    secrets = {k: {"set": bool(saved.get(k) or _env_value(k)), "hint": _hint(saved.get(k) or _env_value(k))}
-               for k in settings_store.SECRET_KEYS}
+    secrets = {k: {"set": bool(saved.get(k)), "hint": _hint(saved.get(k, ""))} for k in settings_store.SECRET_KEYS}
     return {"values": values, "secrets": secrets, "configured": settings.setup_completed,
             "claude": await checks.claude_status(), "whisper": checks.whisper_status(),
             "hearing": checks.hearing_info()}
