@@ -22,7 +22,7 @@ from claude_agent_sdk import (
     ToolUseBlock,
 )
 
-from . import desktop, extensions, local_model, memory, resources, tools
+from . import desktop, extensions, local_model, memory, missions, resources, tools
 from .config import DATA, ROOT, settings
 from .identity import NAME_MEANINGS
 
@@ -60,8 +60,11 @@ BROWSER_IDLE = 600  # seconds without a browser tool call before the Playwright 
 BROWSER_CHECK = 30  # how often the idle timer is checked
 
 
-def mcp_servers() -> dict:
-    """The session's MCP servers. Playwright is declared here but only runs on demand: see Brain.browser."""
+def mcp_servers(mission: bool = False) -> dict:
+    """The session's MCP servers. Playwright is declared here but only runs on demand: see Brain.browser.
+    A background mission has the assistant's own tools only: the screen and the browser stay with the conversation."""
+    if mission:
+        return {tools.SERVER_NAME: tools.mission_server}
     servers = {tools.SERVER_NAME: tools.server, desktop.SERVER_NAME: desktop.server}
     if PLAYWRIGHT_BIN.exists():
         BROWSER_PROFILE.mkdir(parents=True, exist_ok=True)
@@ -179,6 +182,14 @@ LOCAL_NOTE = ("\n\nYou are running on a local model on the owner's machine, not 
               "on a local model. Your specialists run on the same model as you.")
 
 
+MISSION_NOTE = ("\n\nYou are carrying out a mission in the background, alone, in a session of your own: the owner is not "
+                "listening and cannot answer a question. Do the whole task with the tools, specialists and extensions you have, "
+                "then end with a report written to be read on a phone: what you found or did, the facts and figures that matter, "
+                "and what is left for him to decide. You have neither the Mac's screen nor the browser in this mode: if the "
+                "task needs them, say so in the report instead of guessing. Never do anything irreversible (send, delete, pay, "
+                "publish) unless the mission says so expressly.")
+
+
 def system_prompt(local: bool = False) -> str:
     owner = settings.owner_name or settings.owner_title or "your owner"
     title = settings.owner_title or settings.owner_name
@@ -211,10 +222,12 @@ async def _said(sentence: str, on_text: OnText | None) -> str:
 
 
 class Brain:
-    def __init__(self, auth: str | None = None, model: str | None = None) -> None:
+    def __init__(self, auth: str | None = None, model: str | None = None, mission: bool = False) -> None:
+        self.mission = mission  # a background mission: a session of its own, without the screen, the browser or the owner
         self.auth = auth or ("local" if settings.brain == "local" else settings.claude_auth)
         self.local = self.auth == "local"
-        self.model = model or (settings.local_model if self.local else settings.model)
+        # a mission works alone and for long: the model that drives the specialists' tools, not the fast one of the conversation
+        self.model = model or (settings.local_model if self.local else settings.model_navigator if mission else settings.model)
         self.mode = "local" if self.local else "key" if self.auth != "subscription" and settings.claude_api_key else "subscription"
         self.used_tools: list[str] = []  # the tools called in the last turn (the check of a local model reads it)
         self.failure = ""  # why the local model gave no reply in the last turn, when it did not
@@ -235,17 +248,21 @@ class Brain:
 
     def _options(self) -> ClaudeAgentOptions:
         WORKSPACE.mkdir(parents=True, exist_ok=True)
-        self._servers = mcp_servers()
+        self._servers = mcp_servers(self.mission)
+        local = self.model if self.local else ""
+        agents = {**extensions.specialists(local), **specialists(local)}
+        if self.mission:
+            agents = {name: agent for name, agent in agents.items() if name not in ("navigateur", "ordinateur")}
+        own = tools.mission_tool_names if self.mission else [*tools.tool_names, *desktop.tool_names, "mcp__playwright"]
         builtin = ["WebFetch", "Agent"] if self.local else ["WebSearch", "WebFetch", "Agent"]
         return ClaudeAgentOptions(
-            system_prompt=system_prompt(self.local),
+            system_prompt=system_prompt(self.local) + (MISSION_NOTE if self.mission else ""),
             model=self.model,
             effort=settings.effort,
             tools=builtin,
-            allowed_tools=[*builtin, "Read", "Write", "Edit", "Glob", "Grep",
-                           *tools.tool_names, *desktop.tool_names, "mcp__playwright", *extensions.allowed_tools()],
+            allowed_tools=[*builtin, "Read", "Write", "Edit", "Glob", "Grep", *own, *extensions.allowed_tools()],
             # the owner's extensions are specialists too; each carries its own server, started only while it works
-            agents={**extensions.specialists(self.model if self.local else ""), **specialists(self.model if self.local else "")},
+            agents=agents,
             mcp_servers=self._servers,
             **extensions.plugins(),  # his plugins: loaded by the engine, their hooks off (see extensions.py)
             hooks={"PreToolUse": [HookMatcher(matcher="Agent|Task|mcp__playwright__.*", hooks=[self._before_tool], timeout=30)]},
@@ -354,8 +371,11 @@ class Brain:
             return await _said(local_model.unset(), on_text)
         async with self._lock:
             self._used = time.monotonic()
-            if resources.governor and (notes := resources.governor.take_notes()):
-                prompt = "[ressources: " + " ".join(notes) + "]\n" + prompt
+            if not self.mission:  # what the machine and the missions did meanwhile is told to the conversation, not to a mission
+                if missions.manager and (ended := missions.manager.take_notes()):
+                    prompt = "[missions: " + " | ".join(ended) + "]\n" + prompt
+                if resources.governor and (notes := resources.governor.take_notes()):
+                    prompt = "[ressources: " + " ".join(notes) + "]\n" + prompt
             try:
                 return await self._turn(prompt, on_text)
             except LocalDown as e:  # never a silent fallback to Claude: the owner chose where his words go

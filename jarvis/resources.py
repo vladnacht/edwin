@@ -47,6 +47,11 @@ ENDED_BY_SIGNAL = ("navigateur", "appel")  # parts that are separate programs: w
 SHED_ORDER = ("navigateur", "assistant", "cerveau")  # when the whole is over: what goes first
 
 
+def budget_of(part: str, sessions: int = 1) -> int:
+    """A part's ceiling in MB. The brain's is per session: the conversation's, and one for each background mission."""
+    return BUDGETS.get(part, 0) * (max(sessions, 1) if part == "cerveau" else 1)
+
+
 def overall_budget(ram_mb: float) -> int:
     """The ceiling for the whole assistant: the owner's figure, else three tenths of the machine's memory,
     never under 1.5 GB (below, speech recognition does not fit) nor over 6 GB (more would be waste)."""
@@ -172,6 +177,7 @@ class Meter:
     def __init__(self, root_pid: int | None = None, root_part: str = "assistant") -> None:
         self.root_pid, self.root_part = root_pid or os.getpid(), root_part
         self._known: dict[int, tuple[psutil.Process, str]] = {}  # pid → (handle, part)
+        self._sessions: set[int] = set()  # pids that start a brain session (a `claude` whose parent is not one)
 
     def tree(self) -> list[tuple[psutil.Process, str, bool]]:
         """Every live process of the assistant with its part, and whether it is seen for the first time."""
@@ -195,7 +201,10 @@ class Meter:
                 part = self.root_part
             else:
                 parent = family.get(process.ppid())
-                part = part_of(process.name(), process.cmdline(), place(parent) if parent else self.root_part)
+                above = place(parent) if parent else self.root_part
+                part = part_of(process.name(), process.cmdline(), above)
+                if part == "cerveau" and above != "cerveau":
+                    self._sessions.add(process.pid)
             known[process.pid] = (process, part)
             found.append((process, part, True))
             return part
@@ -206,6 +215,7 @@ class Meter:
             except psutil.Error:
                 continue  # it ended while being looked at
         self._known = known
+        self._sessions &= set(known)
         return found
 
     def measure(self) -> dict[str, Part]:
@@ -219,6 +229,8 @@ class Meter:
             entry.mb += memory / MB
             entry.cpu += 0.0 if new else cpu
             entry.processes += 1
+        if "cerveau" in parts:
+            parts["cerveau"].budget = budget_of("cerveau", len(self._sessions))
         return parts
 
     def processes(self, part: str) -> list[psutil.Process]:
