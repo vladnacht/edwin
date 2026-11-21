@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 from collections import deque
 from contextlib import asynccontextmanager
 from urllib.parse import quote
@@ -130,10 +131,25 @@ class Event(BaseModel):
     text: str | None = None
     value: float | None = None
     reply: str | None = None
+    # lip cues of the voice (kind "voice", see voice/lips.py): frames from `f0`, the first heard at `at`
+    stream: int | None = None
+    f0: int | None = None
+    at: float | None = None
+    env: list[int] | None = None
+    hiss: list[int] | None = None
+    marks: list[tuple[str, list[float]]] | None = None
+    stop: float | None = None
+
+
+CUE_FIELDS = {"stream", "f0", "at", "env", "hiss", "marks", "stop"}
 
 
 @app.post("/internal/event")
 async def event(ev: Event) -> dict:
+    if ev.kind == "voice":
+        # Relayed with the server's clock: the page places the cues by difference, whatever its own clock says.
+        await broadcast({"kind": "voice", **ev.model_dump(include=CUE_FIELDS, exclude_none=True), "now": time.time()})
+        return {"ok": True}
     if ev.kind == "level":
         live["level"] = ev.value or 0.0
     elif ev.kind in ("idle", "listening", "hearing", "thinking", "answering", "speaking"):
