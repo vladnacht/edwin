@@ -62,6 +62,34 @@ def test_segments_that_are_probably_silence_are_ignored(whisper):
     assert text == "Bonjour Edwin"
 
 
+@pytest.mark.parametrize("loop", [
+    "Det bud que je ferai " + "par " * 40,  # heard at the Mac on 2026-11-12, with the television on
+    "C'est... C'est... C'est... C'est... C'est...",
+    "l'arrière, l'arrière, l'arrière, l'arrière, l'arrière, l'",
+    "i, c'est un coi, c'est un coi, c'est un coi, c'est un coi, c'est un",
+    "Je ne peux pas me dire. Je ne peux pas me dire. Je ne peux pas me dire.",
+])
+def test_a_segment_where_whisper_loops_is_dropped(whisper, loop):
+    text, _ = whisper([segment("Edwin, il est quelle heure ?"), segment(loop)])
+    assert text == "Edwin, il est quelle heure ?"
+
+
+def test_a_segment_whisper_itself_found_unreliable_is_dropped(whisper):
+    text, _ = whisper([segment("Edwin, ouvre Notes."),
+                       {"text": "Fein des waves sur Le Red", "no_speech_prob": 0.1, "avg_logprob": -1.4},
+                       {"text": "aaa aaa aaa", "no_speech_prob": 0.1, "compression_ratio": 2.9}])
+    assert text == "Edwin, ouvre Notes."
+
+
+@pytest.mark.parametrize("speech", [
+    "Non, non, Edwin, pas celui-là.",
+    "Edwin, ajoute du lait, du pain et du beurre à la liste, merci.",
+    "Il est onze heures, onze heures cinq, onze heures dix.",
+])
+def test_ordinary_repetitions_in_real_speech_are_kept(whisper, speech):
+    assert whisper([segment(speech)])[0] == speech
+
+
 def test_a_short_utterance_keeps_the_language_of_the_conversation(whisper):
     assert whisper([segment("OK")], language="en") == ("OK", "fr")
 

@@ -2,7 +2,8 @@
 
 Speech near the Mac is transcribed locally, live, while it is being spoken; only
 sentences that contain the assistant's name are sent to Claude — except during the
-few seconds after a reply, when the conversation simply continues.
+few seconds after a reply, when the conversation simply continues (unless the room is
+already talking: a television's next line is not the owner's answer).
 
 At rest he is on standby: the microphone and the small speech model, nothing else. Hearing his name wakes
 the rest (the full speech model, the Claude session) while the owner is still speaking; a closing phrase
@@ -11,7 +12,9 @@ the rest (the full speech model, the Claude session) while the owner is still sp
 
 import asyncio
 import logging
+import math
 import shutil
+import time
 from collections.abc import Callable
 
 import numpy as np
@@ -27,10 +30,49 @@ from .tts import Speaker
 log = logging.getLogger("jarvis.voice")
 
 FOLLOW_UP_WINDOW = 5.0  # seconds after a reply during which the owner may continue without the name
+ROOM_MEMORY = 30.0  # speech near the Mac that was not for him, this recently: the room is talking (television, guests)
 ACK_DELAY = 1.8  # last resort: a neutral « Un instant, Monsieur. » if Claude has not said a word by then
 KEEP_ALIVE = 40.0  # during long work (a delegated task), say « Toujours en cours » this often
 CALL_WAIT = 6.0  # after « Monsieur ? », how long to wait for the actual request
 VIGIL_EVERY = 20.0  # how often the idle timer of the full speech model is checked
+
+
+_conversing_until = 0.0  # time.monotonic() until which he is in a conversation
+
+
+def _conversing(seconds: float = math.inf) -> None:
+    """He is being spoken to (by default until told otherwise), or for `seconds` more."""
+    global _conversing_until
+    _conversing_until = time.monotonic() + seconds
+
+
+def in_conversation() -> bool:
+    return time.monotonic() < _conversing_until
+
+
+async def give_back(everything: bool = False) -> bool:
+    """How the voice gives memory back when the governor asks: never during a conversation. The model put down
+    there was loaded again a second later, peaked again, and was put down again (2026-11-12, every 10 s)."""
+    if in_conversation():
+        return False  # declined: the governor asks again at its next round
+    return await hearing.rest(everything)
+
+
+class Room:
+    """Whether people are already talking near the Mac. Then a reply opens no follow-up window and every sentence
+    for him needs his name: on 2026-11-12 each line of a race commentary was taken for the owner's next one."""
+
+    def __init__(self) -> None:
+        self._talked_at = -math.inf
+
+    def heard_talk(self) -> None:
+        self._talked_at = time.monotonic()
+
+    def busy(self) -> bool:
+        return time.monotonic() - self._talked_at < ROOM_MEMORY
+
+
+room = Room()
 
 
 def _show_live(text: str) -> None:
@@ -60,6 +102,10 @@ class LiveTranscript:
         self._quick = hearing.has_quick_model() and not expect_address
         self.text, self.language = "", "fr"
 
+    def _named(self) -> None:
+        if self._on_name:
+            self._on_name()
+
     def update(self, audio: np.ndarray, voiced_until: int) -> None:
         if not hearing.is_local():  # a cloud engine is transcribed once, at the end
             return
@@ -79,8 +125,8 @@ class LiveTranscript:
             # The small model thinks it heard the name: one full pass confirms before the expensive mode starts.
             self.text, self.language = await hearing.transcribe(audio)
             self._quick = not hearing.addresses_me(self.text)
-            if not self._quick and self._on_name:
-                self._on_name()
+            if not self._quick:
+                self._named()
         if _looks_like_speech(self.text, self.language):
             _show_live(self.text)
             events.text("hearing", self.text)
@@ -167,6 +213,7 @@ def waker(brain: Brain) -> Callable[[], None]:
     pending: list[asyncio.Task] = []
 
     def wake() -> None:
+        _conversing()
         if brain.connected or any(not t.done() for t in pending):
             return
 
@@ -184,6 +231,7 @@ def waker(brain: Brain) -> Callable[[], None]:
 async def standby(brain: Brain) -> None:
     """Back to listening for the name only: the Claude session (and the browser with it) and the full speech
     model are put down. Both come back by themselves the next time he is called."""
+    _conversing(0)
     await brain.rest()
     await hearing.rest()
     log.info("standby")
@@ -237,8 +285,13 @@ async def _converse(brain: Brain, mic: Mic, wake: Callable[[], None]) -> None:
             addressed = hearing.addresses_me(text) or (in_follow_up and _looks_like_speech(text, language))
             if not addressed:
                 log.debug("ignored: %r", text)
+                if _looks_like_speech(text, language):
+                    room.heard_talk()
+                _conversing(max(follow_up_until - loop.time(), 0))  # the name the small model thought it heard was not there
                 continue
+            _conversing()
             called = hearing.is_name_only(text)
+        silent = False  # Claude chose to say nothing: the sentence was for someone else in the room
         try:
             if called:  # « Kairos ? », « Bonjour Kairos » or two claps: answer « Monsieur ? » and wait
                 await tts.answer_call(language)
@@ -246,13 +299,15 @@ async def _converse(brain: Brain, mic: Mic, wake: Callable[[], None]) -> None:
                 events.fire("listening")
                 heard = await _listen(mic, start_timeout=CALL_WAIT, expect_address=True)
                 if not heard or not heard[0]:
+                    _conversing(0)  # called, then nothing: not a conversation
                     continue
                 text, language = heard
                 heard_at = loop.time()
             print(f"vous › {text}")
             events.fire("thinking", text=text)
             reply, speaker = await _answer(brain, text, language)
-            print(f"{name.lower()} › {reply}")
+            silent = not reply.strip()
+            print(f"\033[2m{name.lower()} › (se tait : ce n'était pas pour lui)\033[0m" if silent else f"{name.lower()} › {reply}")
             events.fire("idle", reply=reply)
             if speaker.first_sound_at:
                 log.info("latency: first sound %.2fs after recording ended", speaker.first_sound_at - heard_at)
@@ -270,5 +325,10 @@ async def _converse(brain: Brain, mic: Mic, wake: Callable[[], None]) -> None:
             follow_up_until = 0.0
             await standby(brain)
             print("😴 En veille.")
+        elif silent:  # no new window: people are talking near him, and the next sentence for him needs his name
+            room.heard_talk()
+            follow_up_until = 0.0
+            _conversing(0)
         else:
-            follow_up_until = loop.time() + FOLLOW_UP_WINDOW
+            follow_up_until = 0.0 if room.busy() else loop.time() + FOLLOW_UP_WINDOW
+            _conversing(FOLLOW_UP_WINDOW)

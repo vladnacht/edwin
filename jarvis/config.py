@@ -93,7 +93,7 @@ class Settings:
     voice_energy: str = "lively"  # calm | balanced | lively
     hearing: str = "auto"  # auto | mlx | faster | elevenlabs
     whisper_model: str = "mlx-community/whisper-large-v3-turbo-q4"
-    whisper_quick_model: str = "mlx-community/whisper-base-mlx"  # cheap first pass on ambient speech
+    whisper_quick_model: str = "mlx-community/whisper-base-mlx"  # cheap first pass on ambient speech: listens for the name
     faster_whisper_model: str = "turbo"
     faster_whisper_quick_model: str = "base"
     clap_threshold: int = 9000

@@ -53,6 +53,7 @@ def governed(monkeypatch):
     journal: list[dict] = []
     monkeypatch.setattr(resources, "_journal", journal.append)
     monkeypatch.setattr(resources, "BUDGETS", {"assistant": 1400, "cerveau": 450, "navigateur": 1000, "appel": 250})
+    monkeypatch.setattr(resources, "PERSIST", 0.0)  # these tests act at the first measure; the lasting rule has its own
 
     def make(budget_mb: int = 8000, **mb: float) -> tuple[Governor, FakeMeter, Clock, list[str]]:
         meter, clock, calls = FakeMeter(**mb), Clock(), []
@@ -185,6 +186,39 @@ def test_near_a_ceiling_it_is_watched_closely(governed):
     assert governor.near_a_ceiling()
 
 
+def test_a_peak_shorter_than_the_lasting_rule_is_ignored_and_a_lasting_overrun_is_not(governed, monkeypatch):
+    monkeypatch.setattr(resources, "PERSIST", 2.0)
+    governor, meter, clock, calls = governed(assistant=1850)  # a speech model loading: 1.8 GB for a fraction of a second
+    governor.manage("assistant", trim=governor.handler("trim"), stop=governor.handler("stop"))
+    assert check(governor) == []
+    meter.mb["assistant"] = 980
+    clock.now += 0.5
+    assert check(governor) == []
+    meter.mb["assistant"] = 1850  # a new peak starts the count again
+    clock.now += 0.5
+    assert check(governor) == []
+    clock.now += 1.5
+    assert check(governor) == [] and calls == []
+    clock.now += 0.5  # past its ceiling at every measure for two seconds: a real overrun
+    assert check(governor) == ["stop assistant (1850 MB pour un budget de 1400)"] and calls == ["stop"]
+
+
+def test_the_whole_over_its_budget_also_has_to_last(governed, monkeypatch):
+    monkeypatch.setattr(resources, "PERSIST", 2.0)
+    governor, meter, clock, calls = governed(budget_mb=2000, assistant=1300, navigateur=900)
+    governor.manage("navigateur", stop=governor.handler("navigateur"))
+    assert check(governor) == []
+    clock.now += 2
+    assert check(governor) == ["stop navigateur (l'ensemble est à 2200 MB pour un budget de 2000)"]
+
+
+def test_stopping_the_voice_is_not_told_to_the_brain(governed):
+    governor, meter, _, _ = governed(assistant=1600)
+    governor.manage("assistant", stop=governor.handler("stop"))
+    assert check(governor) == ["stop assistant (1600 MB pour un budget de 1400)"]
+    assert governor.take_notes() == []  # the speech model comes back by itself in a second: nothing to tell the owner
+
+
 def test_a_failing_handler_does_not_stop_the_governor(governed):
     governor, meter, _, _ = governed(navigateur=1200)
 
@@ -269,7 +303,8 @@ def test_a_real_program_past_its_budget_is_ended(monkeypatch):
 
 @pytest.fixture
 def faster(monkeypatch):
-    """The portable speech backend with both models « loaded » (two plain objects)."""
+    """The portable speech backend with both models « loaded » (two plain objects), as the ear process holds them."""
+    monkeypatch.setattr(hearing, "_IN_EAR", True)
     monkeypatch.setattr(hearing, "backend", lambda: "faster")
     models = {settings.faster_whisper_quick_model: object(), settings.faster_whisper_model: object()}
     monkeypatch.setattr(hearing, "_faster_models", models)
@@ -283,6 +318,15 @@ def test_resting_gives_back_the_full_model_and_keeps_the_one_that_listens_for_th
     assert hearing.loaded() == ["quick"] and hearing.full_idle_for() == 0.0
     assert asyncio.run(hearing.rest()) is False  # nothing left to give back
     assert asyncio.run(hearing.rest(everything=True)) is True and hearing.loaded() == []  # the last resort: the small one too
+
+
+def test_the_voice_keeps_its_models_during_a_conversation_and_gives_them_back_after(faster, monkeypatch):
+    monkeypatch.setattr(loop, "_conversing_until", 0.0)
+    loop._conversing()  # his name was just heard
+    assert asyncio.run(loop.give_back(everything=True)) is False  # declined: the governor asks again later
+    assert hearing.loaded() == ["quick", "full"]
+    loop._conversing(0)  # the conversation is over
+    assert asyncio.run(loop.give_back()) is True and hearing.loaded() == ["quick"]
 
 
 def test_a_cloud_engine_holds_nothing_to_give_back(monkeypatch):
@@ -401,6 +445,76 @@ def test_standby_puts_down_the_session_and_the_full_model(brain, faster):
 
     assert asyncio.run(scenario()) is False
     assert hearing.loaded() == ["quick"]
+
+
+# ---- a room that is already talking: only his name counts
+
+class Heard(Exception):
+    """Raised by the fake microphone when the scripted sentences are exhausted."""
+
+
+@pytest.fixture
+def conversation(monkeypatch, name_edwin):
+    """Runs the real conversation loop over scripted sentences; returns (what he answered, how each listen was made)."""
+    monkeypatch.setattr(loop.events, "fire", lambda *a, **k: None)
+    monkeypatch.setattr(loop.events, "text", lambda *a, **k: None)
+    monkeypatch.setattr(loop, "_conversing_until", 0.0)
+    monkeypatch.setattr(loop, "room", loop.Room())
+
+    def run(*sentences: str, silent: tuple[str, ...] = ()) -> tuple[list[str], list[bool]]:
+        script, answered, follow_ups = list(sentences), [], []
+
+        async def listen(mic, start_timeout, claps=False, expect_address=False, end_silence=0.6, on_name=None):
+            follow_ups.append(start_timeout != float("inf"))
+            if not script:
+                raise Heard
+            return script.pop(0), "fr"
+
+        async def answer(brain, text, language):
+            answered.append(text)
+            return "" if text in silent else "Bien, Monsieur.", type("S", (), {"first_sound_at": None})()
+
+        monkeypatch.setattr(loop, "_listen", listen)
+        monkeypatch.setattr(loop, "_answer", answer)
+        mic = type("Mic", (), {"drain": lambda self: None})()
+        with pytest.raises(Heard):
+            asyncio.run(loop._converse(object(), mic, lambda: None))
+        return answered, follow_ups
+
+    return run
+
+
+def test_in_a_quiet_room_the_conversation_goes_on_without_the_name(conversation):
+    answered, follow_ups = conversation("Edwin, quelle heure est-il ?", "Et à Paris ?")
+    assert answered == ["Edwin, quelle heure est-il ?", "Et à Paris ?"]
+    assert follow_ups == [False, True, True]
+
+
+def test_when_the_room_is_already_talking_every_sentence_needs_the_name(conversation):
+    answered, follow_ups = conversation(
+        "Les pilotes attaquent dans le virage, toujours rien à l'arrière.",  # the television, before he is called
+        "Edwin, quelle heure est-il ?",
+        "Il est italien je crois, et il y a plusieurs Français.",  # the television again, right after his reply
+        "Edwin, et à Paris ?",
+    )
+    assert answered == ["Edwin, quelle heure est-il ?", "Edwin, et à Paris ?"]
+    assert follow_ups == [False, False, False, False, False]  # no window opened for the next line of the television
+
+
+def test_when_he_keeps_quiet_the_window_closes_and_the_room_counts_as_talking(conversation):
+    # 2026-11-12: the owner turned to a friend after a reply; each sentence came within the window, Claude rightly
+    # said nothing, yet every empty reply opened a new window: he listened to the whole conversation.
+    friend = "Regarde, ça c'est son interface actuelle."
+    answered, follow_ups = conversation(
+        "Edwin, quelle heure est-il ?",
+        friend,  # in the window, to someone else: he stays silent
+        "Je ne te parle pas.",
+        "Tu as déjà joué au billard ?",
+        silent=(friend,),
+    )
+    assert answered == ["Edwin, quelle heure est-il ?", friend]
+    assert follow_ups == [False, True, False, False, False]
+    assert loop.room.busy() and not loop.in_conversation()
 
 
 # ---------- a local model: its server is measured, and left alone ----------

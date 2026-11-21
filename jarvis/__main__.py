@@ -60,7 +60,7 @@ async def voice() -> None:
     brain = Brain()
     # Every part has a memory ceiling; this is how each one gives memory back when it reaches it.
     governor = resources.governor = resources.Governor(resources.worker_meter())
-    governor.manage("assistant", trim=hearing.rest, stop=lambda: hearing.rest(everything=True))
+    governor.manage("assistant", trim=loop.give_back, stop=lambda: loop.give_back(everything=True))
     async def lighten() -> object:  # the brain is over its ceiling: a background mission gives way before the conversation
         return await missions.manager.shed() or await brain.rest()
 

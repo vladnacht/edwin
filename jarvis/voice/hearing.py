@@ -4,24 +4,33 @@ Backends, chosen automatically unless HEARING is set:
 - mlx: Whisper on Apple Silicon (fastest; nothing leaves the Mac)
 - faster: Whisper via faster-whisper, CPU or NVIDIA GPU, any OS (nothing leaves the machine)
 - elevenlabs: ElevenLabs Scribe in the cloud (any machine, needs the ElevenLabs key)
+
+Local models are held by the ear, a process of its own (see ear.py): the worker never loads them, and ending
+that process is the only way MLX gives its memory back.
 """
 
 import asyncio
+import atexit
 import gc
 import importlib.util
 import io
+import json
 import logging
 import platform
 import re
+import subprocess
 import sys
 import time
+import types
 import unicodedata
 import wave
+import zlib
 from difflib import SequenceMatcher
 
 import numpy as np
 
 from ..config import settings
+from ..paths import DATA
 
 log = logging.getLogger("jarvis.hearing")
 
@@ -68,9 +77,27 @@ _mlx_paths: dict[str, str] = {}
 _faster_models: dict[str, object] = {}
 _full_used = 0.0  # when the full model last read something (time.monotonic), 0 while it is not loaded
 MLX_CACHE_MB = 64  # MLX keeps freed buffers for reuse, by default over a gigabyte of them: measured, 64 MB is as fast
+# What MLX may allocate while it reads: past it, it waits for finished work to free memory. Measured on a 20 s
+# utterance with the full model: the process peaks at 1.25 GB instead of 1.8, in the same 0.84 s (600 MB: 1.15 GB, 10 % slower).
+MLX_MEMORY_MB = 700
+
+
+def _stand_in_word_timing() -> None:
+    """mlx_whisper imports scipy and numba for word timestamps, which are never asked for here: measured, 1.6 s and
+    70 MB at each start of the ear. A stand-in takes the place of that one module, before mlx_whisper is imported."""
+    if "mlx_whisper" in sys.modules or "mlx_whisper.timing" in sys.modules:
+        return
+    stand_in = types.ModuleType("mlx_whisper.timing")
+
+    def add_word_timestamps(*args, **kwargs):
+        raise RuntimeError("word timestamps are not loaded")
+
+    stand_in.add_word_timestamps = add_word_timestamps
+    sys.modules["mlx_whisper.timing"] = stand_in
 
 
 def _mlx(samples: np.ndarray, language: str | None, quick: bool = False) -> dict:
+    _stand_in_word_timing()
     import mlx.core as mx
     import mlx_whisper
     from huggingface_hub import snapshot_download
@@ -78,6 +105,7 @@ def _mlx(samples: np.ndarray, language: str | None, quick: bool = False) -> dict
     repo = settings.whisper_quick_model if quick else settings.whisper_model
     if not _mlx_paths:
         mx.set_cache_limit(MLX_CACHE_MB * 1024 * 1024)
+        mx.set_memory_limit(MLX_MEMORY_MB * 1024 * 1024)
     if repo not in _mlx_paths:
         try:  # local copy when already downloaded, so a slow connection never delays a start
             _mlx_paths[repo] = snapshot_download(repo, local_files_only=True)
@@ -100,7 +128,8 @@ def _faster(samples: np.ndarray, language: str | None, quick: bool = False) -> d
         samples.astype(np.float32) / 32768.0, language=language, initial_prompt=_name_hint(),
         condition_on_previous_text=False, vad_filter=False,
     )
-    segs = [{"text": s.text, "no_speech_prob": s.no_speech_prob} for s in segments]
+    segs = [{"text": s.text, "no_speech_prob": s.no_speech_prob, "avg_logprob": s.avg_logprob,
+             "compression_ratio": s.compression_ratio} for s in segments]
     return {"text": " ".join(s["text"] for s in segs), "language": info.language, "segments": segs}
 
 
@@ -125,9 +154,80 @@ def _elevenlabs(samples: np.ndarray, language: str | None, quick: bool = False) 
 _BACKENDS = {"mlx": _mlx, "faster": _faster, "elevenlabs": _elevenlabs}
 
 
+# ---- the ear: local models live in a process of their own (see ear.py) ----
+
+_IN_EAR = False  # True inside the ear process, where the models are held
+EAR_COMMAND = [sys.executable, "-m", "jarvis.voice.ear"]
+
+
+def _here() -> bool:
+    """Whether the models are held in this process: inside the ear, or with a cloud engine (nothing to hold)."""
+    return _IN_EAR or not is_local()
+
+
+class _Ear:
+    """The ear process, started on the first transcription and ended to give its memory back."""
+
+    def __init__(self) -> None:
+        self._process: subprocess.Popen | None = None
+        self.loaded: list[str] = []
+
+    def alive(self) -> bool:
+        return self._process is not None and self._process.poll() is None
+
+    def ask(self, request: dict, payload: bytes = b"") -> dict:
+        if not self.alive():
+            self._start()
+        process = self._process
+        try:
+            process.stdin.write(json.dumps(request).encode() + b"\n" + payload)
+            process.stdin.flush()
+            line = process.stdout.readline()
+        except OSError:
+            line = b""
+        if not line:
+            self.stop()
+            raise RuntimeError("le processus d'écoute s'est arrêté (voir data/logs/ear.log)")
+        reply = json.loads(line)
+        self.loaded = reply.get("loaded", [])
+        if "error" in reply:
+            raise RuntimeError(reply["error"])
+        return reply
+
+    def _start(self) -> None:
+        logs = DATA / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        with open(logs / "ear.log", "ab") as errors:
+            self._process = subprocess.Popen(EAR_COMMAND, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors)
+        self.loaded = []
+        log.info("ear started (pid %d)", self._process.pid)
+
+    def stop(self) -> None:
+        """Ends the process: it leaves when its input closes, and is terminated if it does not."""
+        process, self._process, self.loaded = self._process, None, []
+        if process is None:
+            return
+        try:
+            process.stdin.close()
+            process.wait(timeout=3)
+        except (OSError, subprocess.TimeoutExpired):
+            process.kill()
+            process.wait()
+        log.info("ear stopped")
+
+
+_ear = _Ear()
+atexit.register(_ear.stop)
+
+
 def _transcribe(samples: np.ndarray, language: str | None = None, quick: bool = False) -> dict:
     global _full_used
-    result = _BACKENDS[backend()](samples, language, quick)
+    if _here():
+        result = _BACKENDS[backend()](samples, language, quick)
+    else:
+        samples = np.ascontiguousarray(samples, dtype=np.int16)
+        result = _ear.ask({"op": "transcribe", "language": language, "quick": quick, "bytes": samples.nbytes},
+                          samples.tobytes())["result"]
     if not quick and is_local():
         _full_used = time.monotonic()
     return result
@@ -135,6 +235,8 @@ def _transcribe(samples: np.ndarray, language: str | None = None, quick: bool = 
 
 def loaded() -> list[str]:
     """Which local models hold memory right now: "quick", "full"."""
+    if not _here():
+        return list(_ear.loaded) if _ear.alive() else []
     if backend() == "mlx":
         holder = getattr(sys.modules.get("mlx_whisper.transcribe"), "ModelHolder", None)
         path = getattr(holder, "model_path", None) if getattr(holder, "model", None) is not None else None
@@ -155,6 +257,15 @@ def full_idle_for() -> float:
 def _release(everything: bool) -> bool:
     global _full_used
     held = loaded()
+    if not _here():
+        if not held or not (everything or "full" in held):
+            return False
+        _ear.stop()  # unloading a model inside the process would keep its memory: the whole process goes
+        if not everything:  # and comes back at once with the small model, which listens for the name
+            quiet = np.zeros(16000, dtype=np.int16)
+            _ear.ask({"op": "transcribe", "language": None, "quick": True, "bytes": quiet.nbytes}, quiet.tobytes())
+        _full_used = 0.0
+        return True
     if backend() == "mlx":
         import mlx.core as mx
 
@@ -172,8 +283,10 @@ def _release(everything: bool) -> bool:
 
 
 async def rest(everything: bool = False) -> bool:
-    """Give the full model's memory back (it reloads in about a second the next time the name is heard);
-    with `everything`, the small one too. Never in the middle of a transcription. True if something was freed."""
+    """Give the full model's memory back (it reloads the next time the name is heard); with `everything`, the
+    small one too. The ear process ends, and starts again with the small model unless `everything`. Never in
+    the middle of a transcription.
+    True if something was freed."""
     if not is_local():
         return False
     async with _busy:
@@ -186,8 +299,8 @@ def has_quick_model() -> bool:
 
 
 async def warm_up(full: bool = False) -> None:
-    """Load the small model, which listens for the name, before anyone speaks (and download it the first
-    time). The full model is loaded when the name is heard, not before — unless `full`."""
+    """Get ready to hear the name before anyone speaks: the small Whisper model is loaded. The full model is
+    loaded when the name is heard, not before — unless `full`."""
     log.info("hearing backend: %s", backend())
     if is_local():
         if full:
@@ -206,9 +319,7 @@ async def transcribe(samples: np.ndarray, quick: bool = False) -> tuple[str, str
         result = await asyncio.to_thread(_transcribe, samples, None, quick)
         if result.get("language") not in LANGUAGES:  # short clips are often misdetected
             result = await asyncio.to_thread(_transcribe, samples, LANGUAGES[0], quick)
-    text = " ".join(
-        s["text"].strip() for s in result.get("segments", []) if s.get("no_speech_prob", 0) < 0.6
-    ).strip()
+    text = " ".join(s["text"].strip() for s in result.get("segments", []) if _reliable(s)).strip()
     if (any(h in text.lower() for h in _HALLUCINATIONS) or _words(text) == _words(_name_hint())
             or set(_words(text)) in _SILENCE_WORDS):
         text = ""  # invented on noise or silence, or the name hint echoed back
@@ -219,6 +330,32 @@ async def transcribe(samples: np.ndarray, quick: bool = False) -> tuple[str, str
     if text:
         _last_language = language
     return text, language
+
+
+LOOP_RATIO = 2.4  # Whisper's own limits: text that compresses this well is a loop,
+LOW_LOGPROB = -1.0  # and a segment it is this unsure of is a guess
+
+
+def _reliable(segment: dict) -> bool:
+    """A segment worth keeping: probably speech, read with some confidence, and not one of the loops Whisper
+    falls into on noise (« par par par… », « C'est... C'est... »)."""
+    text = segment.get("text", "")
+    return (segment.get("no_speech_prob", 0) < 0.6 and segment.get("avg_logprob", 0) >= LOW_LOGPROB
+            and segment.get("compression_ratio", 0) <= LOOP_RATIO and not _loops(text))
+
+
+def _loops(text: str) -> bool:
+    """The same word four times in a row, or the same short phrase three times: people do not speak like that,
+    Whisper does when it hears noise. Long text is also judged the way Whisper judges it, by how well it compresses."""
+    words = _words(text)
+    for size in range(1, 7):
+        needed = 4 if size == 1 else 3
+        for start in range(len(words) - size * needed + 1):
+            unit = words[start:start + size]
+            if all(words[start + k * size:start + (k + 1) * size] == unit for k in range(1, needed)):
+                return True
+    data = text.encode()
+    return len(data) > 60 and len(data) / len(zlib.compress(data)) > LOOP_RATIO
 
 
 def _plain(word: str) -> str:
