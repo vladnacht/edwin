@@ -158,3 +158,27 @@ def test_the_example_file_asks_for_no_key():
     example = (Path(__file__).parent.parent / ".env.example").read_text()
     names = {line.split("=", 1)[0] for line in example.splitlines() if "=" in line and not line.startswith("#")}
     assert not names & settings_store.SECRET_KEYS
+
+
+# ---------- the brain: Claude unless a local model is chosen ----------
+
+def test_claude_is_the_brain_by_default(layers):
+    s = layers.load()
+    assert (s.brain, s.local_model_url, s.local_model, s.local_model_key) == ("claude", "http://localhost:1234", "", "")
+
+
+def test_a_local_model_is_chosen_in_the_settings(layers):
+    layers.db({"BRAIN": "local", "LOCAL_MODEL_URL": "http://localhost:11434", "LOCAL_MODEL": "qwen3-coder:30b", "LOCAL_MODEL_KEY": "lm-secret"})
+    s = layers.load()
+    assert (s.brain, s.local_model_url, s.local_model, s.local_model_key) == ("local", "http://localhost:11434", "qwen3-coder:30b", "lm-secret")
+
+
+def test_an_unknown_brain_is_claude(layers):
+    layers.db({"BRAIN": "gpt"})
+    assert layers.load().brain == "claude"
+
+
+def test_the_local_servers_key_is_a_secret(layers, settings_db):
+    layers.db({"LOCAL_MODEL_KEY": "lm-secret"})
+    value, secret = settings_db.execute("SELECT value, secret FROM settings WHERE key = 'LOCAL_MODEL_KEY'").fetchone()
+    assert secret == 1 and b"lm-secret" not in bytes(value)

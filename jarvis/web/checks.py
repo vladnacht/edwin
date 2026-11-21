@@ -44,6 +44,49 @@ async def claude(auth: str) -> dict:
     return _ok(f"Réponse en {time.monotonic() - started:.1f} s : « {reply[:60]} »")
 
 
+LOCAL_TRIAL = "Appelle ton outil resource_usage, puis réponds uniquement par le mot OK."
+LOCAL_PATIENCE = 180  # seconds: a local model may have to be loaded, then read fifty tools, before its first word
+
+
+async def local_models(url: str = "") -> dict:
+    """The models the local server offers (LM Studio, Ollama), for the settings page to list."""
+    from .. import local_model
+
+    try:
+        found = await local_model.models(url or None)
+    except Exception:
+        where = local_model.base_url(url or None).split("://", 1)[1]
+        return _fail(f"Aucun serveur ne répond à l'adresse {where}. Lancez le serveur de LM Studio ou Ollama, puis réessayez.")
+    return _ok(f"{len(found)} modèle{'s' if len(found) > 1 else ''} sur ce serveur." if found else
+               "Le serveur répond mais n'a aucun modèle : téléchargez-en un depuis LM Studio ou Ollama.", models=found)
+
+
+async def local_model_check() -> dict:
+    """A local model is fit to be his brain when it answers and calls a tool when asked to: both are tried."""
+    from ..brain import Brain
+
+    name = settings.local_model
+    if not name:
+        return _fail("Aucun modèle local n'est choisi.")
+    brain = Brain(auth="local")
+    started = time.monotonic()
+    try:
+        reply = await asyncio.wait_for(brain.ask(LOCAL_TRIAL, "texte"), LOCAL_PATIENCE)
+    except TimeoutError:
+        return _fail(f"{name} n'a pas répondu en {LOCAL_PATIENCE // 60} minutes : trop lent pour une conversation sur cette machine.")
+    except Exception as e:
+        return _fail(e)
+    finally:
+        await brain.close()
+    if brain.failure:
+        return _fail(reply)
+    took = f"{time.monotonic() - started:.1f} s"
+    if not any(t.endswith("resource_usage") for t in brain.used_tools):
+        return _fail(f"{name} répond ({took}) mais n'a pas appelé l'outil demandé : il ne pourra rien faire d'autre que parler. "
+                     "Choisissez un modèle qui sait appeler des outils.")
+    return _ok(f"{name} répond et appelle ses outils ({took}) : « {reply[:60]} »")
+
+
 _claude_status_cache: tuple[float, dict] | None = None
 
 
@@ -441,6 +484,7 @@ async def discord_call() -> dict:
 CHECKS = {
     "claude_key": lambda: claude("key"),
     "claude_subscription": lambda: claude("subscription"),
+    "local_model": local_model_check,
     "elevenlabs": elevenlabs,
     "whisper": whisper,
     "huggingface": huggingface,

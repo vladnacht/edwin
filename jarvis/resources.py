@@ -20,6 +20,7 @@ import sys
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 import psutil
 
@@ -83,6 +84,53 @@ def memory_of(process: psutil.Process) -> int:
         return int(process.memory_full_info().uss)  # private memory: what would be freed if it stopped
     except (psutil.AccessDenied, AttributeError):
         return int(process.memory_info().rss)
+
+
+# ---- the local model's server
+#
+# With a local model as the brain, the model lives in another program (LM Studio, Ollama), started by the owner.
+# It is measured and shown, beside the budget: it is not his to trim or stop, and it is far larger than he is.
+
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
+_listeners: dict[int, int] = {}  # port → pid of the program found listening on it
+
+
+def _listens(process: psutil.Process, port: int) -> bool:
+    try:
+        return any(c.status == psutil.CONN_LISTEN and c.laddr and c.laddr.port == port for c in process.net_connections(kind="tcp"))
+    except (psutil.Error, OSError):
+        return False  # another user's program, or gone
+
+
+def listening_on(port: int) -> psutil.Process | None:
+    """The program of this user that listens on a local port (about 15 ms the first time, then remembered)."""
+    known = _listeners.get(port)
+    if known and psutil.pid_exists(known) and _listens(process := psutil.Process(known), port):
+        return process
+    _listeners.pop(port, None)
+    for process in psutil.process_iter():
+        if _listens(process, port):
+            _listeners[port] = process.pid
+            return process
+    return None
+
+
+def local_server_mb(url: str) -> int | None:
+    """Memory of the local model's server: the program listening at this address and the ones it started. None
+    when it runs on another machine or is not running."""
+    address = urlsplit(url if "://" in url else f"http://{url}")
+    if address.hostname not in LOCAL_HOSTS or not address.port or not (server := listening_on(address.port)):
+        return None
+    total = 0
+    try:
+        for process in (server, *server.children(recursive=True)):
+            try:
+                total += memory_of(process)
+            except psutil.Error:
+                pass
+    except psutil.Error:
+        return None
+    return round(total / MB)
 
 
 def part_of(name: str, argv: list[str], parent: str) -> str:
@@ -197,12 +245,14 @@ def summary(parts: dict[str, Part], extra: dict | None = None) -> dict:
     """What the interface and the brain are shown."""
     host = machine()
     total = sum(p.mb for p in parts.values())
+    local = local_server_mb(settings.local_model_url) if settings.brain == "local" else None
     return {
         "total_mb": round(total), "budget_mb": overall_budget(host["ram_mb"]), "cpu": round(sum(p.cpu for p in parts.values()), 1),
         "machine": host,
         "parts": [{"id": p.name, "label": LABELS.get(p.name, p.name), "mb": round(p.mb), "budget_mb": p.budget,
                    "cpu": round(p.cpu, 1), "processes": p.processes, "state": p.state}
                   for p in sorted(parts.values(), key=lambda p: -p.mb)],
+        **({} if local is None else {"local_model_mb": local}),
         **(extra or {}),
     }
 
@@ -215,6 +265,9 @@ def describe(report: dict) -> str:
     for p in report["parts"]:
         budget = f" of {p['budget_mb']}" if p["budget_mb"] else ""
         lines.append(f"- {p['label']}: {p['mb']} MB{budget}, {p['cpu']} % CPU" + (" — over its budget" if p["state"] == "over" else ""))
+    if "local_model_mb" in report:
+        lines.append(f"Local model server: {report['local_model_mb']} MB, outside the budget (it belongs to LM Studio or Ollama, "
+                     "which the owner starts and stops himself).")
     for key, label in (("loaded", "Speech models loaded"), ("mode", "Mode")):
         if report.get(key):
             lines.append(f"{label}: {report[key]}")

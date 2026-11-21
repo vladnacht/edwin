@@ -401,3 +401,41 @@ def test_standby_puts_down_the_session_and_the_full_model(brain, faster):
 
     assert asyncio.run(scenario()) is False
     assert hearing.loaded() == ["quick"]
+
+
+# ---------- a local model: its server is measured, and left alone ----------
+
+def test_the_program_serving_the_local_model_is_found_by_its_port_and_measured():
+    import os
+    import socket
+
+    with socket.socket() as listening:
+        listening.bind(("127.0.0.1", 0))
+        listening.listen()
+        port = listening.getsockname()[1]
+        assert resources.listening_on(port).pid == os.getpid()
+        assert resources.local_server_mb(f"http://localhost:{port}") > 5
+    assert resources.local_server_mb(f"http://localhost:{port}") is None  # stopped: nothing to show
+
+
+def test_a_local_model_on_another_machine_is_not_measured():
+    assert resources.local_server_mb("http://192.168.1.20:1234") is None
+
+
+def test_the_local_model_is_shown_beside_the_budget_not_in_it(governed, monkeypatch):
+    monkeypatch.setattr(resources, "machine", lambda: {"ram_mb": 65536, "available_mb": 30000, "cores": 16})
+    monkeypatch.setattr(settings, "brain", "local")
+    monkeypatch.setattr(resources, "local_server_mb", lambda url: 18200)
+    governor, _, _, _ = governed(budget_mb=6144, assistant=760, cerveau=262)
+    check(governor)
+    report = governor.report()
+    assert (report["total_mb"], report["local_model_mb"]) == (1022, 18200)  # his own ceiling stays about his own parts
+    assert "Local model server: 18200 MB, outside the budget" in resources.describe(report)
+
+
+def test_with_claude_no_local_server_is_looked_for(governed, monkeypatch):
+    monkeypatch.setattr(settings, "brain", "claude")
+    monkeypatch.setattr(resources, "local_server_mb", lambda url: pytest.fail("looked for a local server"))
+    governor, _, _, _ = governed(budget_mb=2457, assistant=760)
+    check(governor)
+    assert "local_model_mb" not in governor.report()

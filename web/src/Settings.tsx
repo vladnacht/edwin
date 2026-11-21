@@ -18,11 +18,17 @@ const MODELS = [
   ["claude-opus-5-5", "Opus 5.5 — très puissant"],
   ["claude-fable-5-1", "Fable 5.1 — le plus puissant, pour les tâches denses"],
 ];
-const CHECKS = [["claude_key", "Claude — clé API"], ["claude_subscription", "Claude — abonnement"], ["elevenlabs", "ElevenLabs — voix"],
-                ["whisper", "Écoute"], ["huggingface", "Hugging Face"]];
+const SERVICE_CHECKS = [["elevenlabs", "ElevenLabs — voix"], ["whisper", "Écoute"], ["huggingface", "Hugging Face"]];
+/** The brain that is chosen is the one that is tested. */
+const checksFor = (local: boolean) => [
+  ...(local ? [["local_model", "Modèle local — réponse et outils"]] : [["claude_key", "Claude — clé API"], ["claude_subscription", "Claude — abonnement"]]),
+  ...SERVICE_CHECKS,
+];
+const isLocal = (values: Record<string, string>) => values.BRAIN === "local";
+const BRAINS = [["claude", "Claude"], ["local", "Modèle local"]];
 const ALERT_KEYS = ["ALERTS_DEPLOYS", "ALERTS_MAIL", "ALERTS_MEETINGS", "ALERTS_CALLS"];
 const STANDBY = [60, 120, 300, 600, 1800];
-const CLAUDE_KEYS = ["CLAUDE_API_KEY", "CLAUDE_AUTH", "JARVIS_MODEL", "JARVIS_MODEL_ENGINEER", "JARVIS_MODEL_STRATEGIST", "JARVIS_MODEL_NAVIGATOR", "JARVIS_EFFORT", "OPENAI_API_KEY", "GEMINI_API_KEY"];
+const CLAUDE_KEYS = ["BRAIN", "LOCAL_MODEL_URL", "LOCAL_MODEL", "LOCAL_MODEL_KEY", "CLAUDE_API_KEY", "CLAUDE_AUTH", "JARVIS_MODEL", "JARVIS_MODEL_ENGINEER", "JARVIS_MODEL_STRATEGIST", "JARVIS_MODEL_NAVIGATOR", "JARVIS_EFFORT", "OPENAI_API_KEY", "GEMINI_API_KEY"];
 const VOICE_KEYS = ["ELEVENLABS_API_KEY", "ELEVENLABS_VOICE_ID", "ELEVENLABS_VOICE_ID_FR", "ELEVENLABS_VOICE_ID_EN", "ELEVENLABS_MODEL", "VOICE_ENERGY"];
 const EAR_KEYS = ["HEARING", "WHISPER_MODEL", "FASTER_WHISPER_MODEL"];
 const YOU_KEYS = ["ASSISTANT_NAME", "OWNER_NAME", "OWNER_TITLE", "TIMEZONE", "CLAP_THRESHOLD", "HF_TOKEN"];
@@ -78,6 +84,7 @@ export function Settings({ snap, level, initial, notice, onClose }: Props) {
   const [voices, setVoices] = useState<Voice[]>([]);
   const [query, setQuery] = useState("");
   const [checks, setChecks] = useState<Record<string, Result | "…">>({});
+  const [localModels, setLocalModels] = useState<string[]>([]);
   const usage = useResources();
 
   const reload = () => api.setup().then((d) => { setData(d); setValues((v) => ({ ...d.values, ...v })); });
@@ -119,6 +126,14 @@ export function Settings({ snap, level, initial, notice, onClose }: Props) {
   const before = index > 0 ? SECTIONS[index - 1].id : "overview";
   const after = index >= 0 && index < SECTIONS.length - 1 ? SECTIONS[index + 1].id : "verification";
   const next = async (keys: string[]) => { if (await save(keys)) go(after); };
+  const local = isLocal(values);
+  const CHECKS = checksFor(local);
+  const findLocalModels = async () => {
+    const r = await run(() => api.localModels(values.LOCAL_MODEL_URL ?? ""));
+    setLocalModels(r.models ?? []);
+    if (r.models?.length && !values.LOCAL_MODEL) set("LOCAL_MODEL", r.models[0]);
+  };
+  const tryLocalModel = async () => { if (await save(CLAUDE_KEYS)) await run(() => api.test("local_model")); };
   const runAllChecks = async () => {
     for (const [id] of CHECKS) {
       setChecks((c) => ({ ...c, [id]: "…" }));
@@ -166,7 +181,65 @@ export function Settings({ snap, level, initial, notice, onClose }: Props) {
 
         {section === "cerveau" && (
           <div className="section">
-            <header><h1>Le cerveau</h1><p>Claude réfléchit pour {name}. Une clé API Claude, ou votre abonnement Claude : l'un des deux suffit, les deux donnent une sauvegarde automatique.</p></header>
+            <header><h1>Le cerveau</h1><p>{local
+              ? `Un modèle installé sur cette machine réfléchit pour ${name}, servi par LM Studio ou Ollama. Rien de ce que vous dites ne part chez Claude.`
+              : `Claude réfléchit pour ${name}. Une clé API Claude, ou votre abonnement Claude : l'un des deux suffit, les deux donnent une sauvegarde automatique.`}</p></header>
+            <div className="card">
+              <h2>Qui réfléchit</h2>
+              <div className="segmented" role="group" aria-label="Qui réfléchit">
+                {BRAINS.map(([id, label]) => (
+                  <button key={id} type="button" aria-pressed={local === (id === "local")} className={local === (id === "local") ? "on" : ""}
+                          onClick={() => { setResult(null); set("BRAIN", id); }}>{label}</button>
+                ))}
+              </div>
+              <div className="hint">{local
+                ? "Le changement vaut une fois enregistré, au prochain démarrage de l'assistant. Vos réglages Claude sont gardés : vous y revenez d'un clic."
+                : "Par défaut. Le plus capable, et le seul à pouvoir chercher sur le web."}</div>
+            </div>
+            {local && (
+              <div className="card">
+                <h2>Le modèle local</h2>
+                <p className="lead">Lancez d'abord le serveur de LM Studio ou d'Ollama, avec un modèle qui sait appeler des outils.</p>
+                <label htmlFor="LOCAL_MODEL_URL">Adresse du serveur</label>
+                <input id="LOCAL_MODEL_URL" type="text" inputMode="url" value={values.LOCAL_MODEL_URL ?? ""} placeholder="http://localhost:1234"
+                       onChange={(e) => set("LOCAL_MODEL_URL", e.target.value)} autoComplete="off" spellCheck={false} />
+                <div className="hint">LM Studio : http://localhost:1234 · Ollama : http://localhost:11434</div>
+                <label htmlFor="LOCAL_MODEL">Modèle</label>
+                <div className="row">
+                  {localModels.length > 0 ? (
+                    <select id="LOCAL_MODEL" value={values.LOCAL_MODEL ?? ""} onChange={(e) => set("LOCAL_MODEL", e.target.value)}>
+                      {[...new Set([values.LOCAL_MODEL, ...localModels].filter(Boolean))].map((m) => <option key={m} value={m}>{m}</option>)}
+                    </select>
+                  ) : (
+                    <input id="LOCAL_MODEL" type="text" value={values.LOCAL_MODEL ?? ""} placeholder="Son nom, tel que le serveur le donne"
+                           onChange={(e) => set("LOCAL_MODEL", e.target.value)} autoComplete="off" spellCheck={false} />
+                  )}
+                  <button className="btn" disabled={busy} onClick={findLocalModels}>Lister les modèles du serveur</button>
+                </div>
+                <details>
+                  <summary>Clé du serveur (facultatif)</summary>
+                  <Secret name="LOCAL_MODEL_KEY" label="Clé du serveur local" data={data} values={values} onChange={set}
+                          hint="Seulement si vous en avez défini une sur votre serveur. Elle est gardée chiffrée, comme les autres." />
+                </details>
+                <div className="row" style={{ marginTop: 16 }}>
+                  <button className="btn" disabled={busy || !values.LOCAL_MODEL} onClick={tryLocalModel}>{busy ? "Essai en cours…" : "Enregistrer et essayer ce modèle"}</button>
+                </div>
+                <div className="hint">L'essai lui demande de répondre et d'appeler un outil. Le premier peut prendre une à trois minutes, le temps que le modèle se charge.</div>
+                <ResultLine r={result} />
+              </div>
+            )}
+            {local && (
+              <div className="card">
+                <h2>Ce qui change avec un modèle local</h2>
+                <div className="checks">
+                  <div className="check"><span>Un seul modèle</span><small>Il tient la conversation et fait aussi le travail des spécialistes.</small></div>
+                  <div className="check"><span>Pas de recherche web</span><small>C'est un service de Claude. Il lit toujours une page dont il a l'adresse.</small></div>
+                  <div className="check"><span>Mémoire</span><small>Le modèle occupe sa propre mémoire, hors du budget de l'assistant : LM Studio ou Ollama la tient.</small></div>
+                  <div className="check"><span>S'il ne répond pas</span><small>{name} le dit et attend : il ne repasse jamais par Claude sans vous.</small></div>
+                </div>
+              </div>
+            )}
+            {!local && (<>
             <div className="card">
               <Secret name="CLAUDE_API_KEY" label="Clé API Claude (Console)" data={data} values={values} onChange={set}
                       hint="platform.claude.com → API keys. Avec un abonnement Max, des crédits API mensuels sont inclus." />
@@ -204,6 +277,7 @@ export function Settings({ snap, level, initial, notice, onClose }: Props) {
               </details>
               <ResultLine r={result} />
             </div>
+            </>)}
             {formActions(CLAUDE_KEYS)}
           </div>
         )}
@@ -332,7 +406,7 @@ export function Settings({ snap, level, initial, notice, onClose }: Props) {
 
         {section === "verification" && (
           <div className="section">
-            <header><h1>Vérification</h1><p>Chaque service est testé en direct. Les tests Claude prennent quelques secondes ; l'essai vocal se joue dans le navigateur, en français puis en anglais.</p></header>
+            <header><h1>Vérification</h1><p>Chaque service est testé en direct. {local ? "L'essai du modèle local peut prendre une à trois minutes" : "Les tests Claude prennent quelques secondes"} ; l'essai vocal se joue dans le navigateur, en français puis en anglais.</p></header>
             <div className="card">
               <button className="btn" disabled={busy || Object.values(checks).includes("…")} onClick={runAllChecks}>Lancer les tests</button>
               <div className="checks" style={{ marginTop: 10 }}>
@@ -360,7 +434,8 @@ export function Settings({ snap, level, initial, notice, onClose }: Props) {
 
 /** The real state of each system, from what the server knows. */
 function systems(data: SetupData, values: Record<string, string>, snap: Snapshot, usage: Resources | null, checks: Record<string, Result | "…">): Record<Part, State> {
-  const brain = data.secrets.CLAUDE_API_KEY?.set || data.claude.loggedIn;
+  const local = isLocal(values), CHECKS = checksFor(local);
+  const brain = local ? !!values.LOCAL_MODEL : data.secrets.CLAUDE_API_KEY?.set || data.claude.loggedIn;
   const voice = !!data.secrets.ELEVENLABS_API_KEY?.set && !!(values.ELEVENLABS_VOICE_ID_FR || values.ELEVENLABS_VOICE_ID);
   const backend = values.HEARING || "auto";
   const mlx = backend === "mlx" || (backend === "auto" && data.hearing?.backend === "mlx");
@@ -373,7 +448,8 @@ function systems(data: SetupData, values: Record<string, string>, snap: Snapshot
   const standby = Number(values.STANDBY_AFTER) || 300;
   return {
     cerveau: { ok: brain, state: brain ? "prêt" : "à régler",
-               text: brain ? `${snap.system?.brain ?? "Claude"} pour la conversation, ${[data.secrets.CLAUDE_API_KEY?.set && "clé API", data.claude.loggedIn && "abonnement"].filter(Boolean).join(" et ")}.` : "Il lui faut une clé API Claude ou votre abonnement." },
+               text: local ? (brain ? `${values.LOCAL_MODEL}, modèle local, pour la conversation et les spécialistes.` : "Il lui faut le nom du modèle local.")
+                 : brain ? `${snap.system?.brain ?? "Claude"} pour la conversation, ${[data.secrets.CLAUDE_API_KEY?.set && "clé API", data.claude.loggedIn && "abonnement"].filter(Boolean).join(" et ")}.` : "Il lui faut une clé API Claude ou votre abonnement." },
     voix: { ok: voice, state: voice ? "prête" : "à régler", text: voice ? `ElevenLabs, ${snap.system?.voice ?? "voix choisie"}.` : "Il lui faut une clé ElevenLabs et une voix." },
     oreilles: { ok: ears, state: ears ? "prêtes" : "modèle absent", text: data.hearing?.detail ?? "Reconnaissance vocale." },
     vous: { ok: you, state: you ? "réglé" : "à régler", text: you ? `Il s'appelle ${values.ASSISTANT_NAME} et vous dit « ${values.OWNER_TITLE} ».` : "Son prénom et votre titre." },
@@ -538,6 +614,12 @@ function ResourcesSection({ usage, values, reload }: { usage: Resources | null; 
               </div>
             ))}
             {usage && usage.parts.length === 0 && <div className="hint">Rien ne tourne en ce moment.</div>}
+            {usage?.local_model_mb != null && (
+              <div className="part">
+                <div className="top"><b>Modèle local</b><span className="figure">{mb(usage.local_model_mb)} · hors budget</span></div>
+                <div className="hint">Tenu par LM Studio ou Ollama, que vous lancez et arrêtez vous-même.</div>
+              </div>
+            )}
             <div className="hint">La longueur d'une barre est la part du budget accordée à cette partie ; la couleur, ce qu'elle en utilise.</div>
           </div>
         </div>
