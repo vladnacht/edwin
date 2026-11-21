@@ -214,6 +214,9 @@ export function Home({ snap, level, voice, onOpen, refresh }: Props) {
                   <span className="figure" style={p.state === "over" ? { color: "var(--alert)" } : undefined}>{p.budget_mb ? `${mb(p.mb)} sur ${mb(p.budget_mb)}` : mb(p.mb)}</span>
                 </div>
               ))}
+              {usage.local_model_mb != null && (
+                <div className="line-row"><span className="name" style={{ color: "var(--text-2)" }}>Modèle local, hors budget</span><span className="figure">{mb(usage.local_model_mb)}</span></div>
+              )}
               <div className="line-row"><span className="name" style={{ color: "var(--text-2)" }}>Processeur</span><span className="figure">{usage.cpu.toLocaleString("fr-FR")} %</span></div>
             </>) : <div className="hint">Mesure en cours…</div>}
           </section>

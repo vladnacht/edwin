@@ -61,6 +61,7 @@ export interface Result {
   mime?: string;
   clips?: { lang: string; audio_b64: string }[];
   voices?: Voice[];
+  models?: string[];
 }
 
 export interface Voice {
@@ -110,6 +111,7 @@ export type Resources = {
   total_mb: number; budget_mb: number; cpu: number; mode: "stopped" | "standby" | "awake";
   machine: { ram_mb: number; available_mb: number; cores: number };
   parts: { id: string; label: string; mb: number; budget_mb: number; cpu: number; processes: number; state: "ok" | "tight" | "over" }[];
+  local_model_mb?: number;  // the local model's server (LM Studio, Ollama): shown beside the budget, not counted in it
 };
 
 export const api = {
@@ -121,6 +123,7 @@ export const api = {
   complete: () => call<{ ok: boolean }>("/api/setup/complete", { method: "POST" }),
   test: (service: string) => call<Result>(`/api/test/${service}`, { method: "POST" }),
   voices: (q = "") => call<Result>(`/api/voices?q=${encodeURIComponent(q)}`),
+  localModels: (url = "") => call<Result>(`/api/local/models?url=${encodeURIComponent(url)}`),
   claudeLogin: () => call<Result>("/api/claude/login", { method: "POST" }),
   claudeStatus: () => call<{ loggedIn: boolean; detail: string }>("/api/claude/status"),
   whisperStatus: () => call<{ ready: boolean; downloading: boolean }>("/api/whisper/status"),

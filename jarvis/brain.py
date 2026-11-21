@@ -1,4 +1,5 @@
-"""Claude as Jarvis's brain: one persistent session, Console API key first, Max login as backup."""
+"""The brain: one persistent session of the Claude Agent SDK. Claude by default (Console API key first, Max login
+as backup); a local model when the owner chose one, through the same engine (see local_model.py)."""
 
 import asyncio
 import logging
@@ -18,9 +19,10 @@ from claude_agent_sdk import (
     ResultMessage,
     StreamEvent,
     TextBlock,
+    ToolUseBlock,
 )
 
-from . import desktop, memory, resources, tools
+from . import desktop, local_model, memory, resources, tools
 from .config import DATA, ROOT, settings
 from .identity import NAME_MEANINGS
 
@@ -44,6 +46,14 @@ class AuthFailed(Exception):
     pass
 
 
+class LocalDown(Exception):
+    """The local server is not there (no `status`) or answered with an error (its HTTP status)."""
+
+    def __init__(self, why: str, status: int | None = None) -> None:
+        super().__init__(why)
+        self.status = status
+
+
 PLAYWRIGHT_BIN = ROOT / "node_modules" / ".bin" / "mcp-server-playwright"
 BROWSER_PROFILE = DATA / "browser"  # the assistant's own Chrome profile: sign in there once, it stays signed in
 BROWSER_IDLE = 600  # seconds without a browser tool call before the Playwright bridge (and Chrome) is stopped
@@ -65,12 +75,13 @@ def mcp_servers() -> dict:
     return servers
 
 
-def specialists() -> dict[str, AgentDefinition]:
-    """Heavier work goes to specialists on stronger models; the conversation itself stays fast."""
+def specialists(local: str = "") -> dict[str, AgentDefinition]:
+    """Heavier work goes to specialists on stronger models; the conversation itself stays fast. With a local
+    model (`local`, its name) there is one model for everything, and no web search: that is a service of Anthropic's."""
     common = ("Tu travailles pour Kairos, l'assistant personnel de son propriétaire. Réponds dans la langue de la "
               "demande. Rends un compte rendu clair et complet, sans fioritures ; les fichiers que tu crées vont "
               "dans le dossier de travail courant.")
-    return {
+    agents = {
         "ingenieur": AgentDefinition(
             description="Développement, code, scripts, analyse technique, rédaction longue, automatisation.",
             prompt=f"Tu es l'ingénieur. {common} Travaille avec rigueur, teste ce qui peut l'être, explique tes choix.",
@@ -127,6 +138,11 @@ def specialists() -> dict[str, AgentDefinition]:
             effort="medium",
         ),
     }
+    if local:
+        for agent in agents.values():
+            agent.model = local
+            agent.tools = agent.tools and [t for t in agent.tools if t != "WebSearch"]
+    return agents
 
 
 def keep_in_foreground(tool_input: dict) -> dict:
@@ -157,7 +173,12 @@ def connected_services() -> str:
     return "\n".join(lines) or "(none yet — the owner can connect Google, GitHub and Notion in Réglages → Connexions)"
 
 
-def system_prompt() -> str:
+LOCAL_NOTE = ("\n\nYou are running on a local model on the owner's machine, not on Claude. There is no WebSearch tool in this "
+              "mode: read a page with WebFetch when you have its address, otherwise say plainly that you cannot search the web "
+              "on a local model. Your specialists run on the same model as you.")
+
+
+def system_prompt(local: bool = False) -> str:
     owner = settings.owner_name or settings.owner_title or "your owner"
     title = settings.owner_title or settings.owner_name
     return (Path(__file__).parent / "prompts" / "system.md").read_text().format(
@@ -173,7 +194,7 @@ def system_prompt() -> str:
                       f"- Mandatory: call {owner} « {title} » (in English « {TITLES_EN.get(title.lower(), title)} ») — "
                       "when answering a call, in greetings, and regularly in your replies." if title else ""),
         memory=memory.as_prompt(),
-    )
+    ) + (LOCAL_NOTE if local else "")
 
 
 def context_line(channel: str) -> str:
@@ -181,11 +202,21 @@ def context_line(channel: str) -> str:
     return f"[contexte: {now:%A %Y-%m-%d %H:%M} ({settings.timezone}) · canal: {channel}]"
 
 
+async def _said(sentence: str, on_text: OnText | None) -> str:
+    """A sentence of his own, not the model's: passed on like a reply, so the voice says it too."""
+    if on_text:
+        await on_text(sentence)
+    return sentence
+
+
 class Brain:
     def __init__(self, auth: str | None = None, model: str | None = None) -> None:
-        self.auth = auth or settings.claude_auth
-        self.model = model or settings.model
-        self.mode = "key" if self.auth != "subscription" and settings.claude_api_key else "subscription"
+        self.auth = auth or ("local" if settings.brain == "local" else settings.claude_auth)
+        self.local = self.auth == "local"
+        self.model = model or (settings.local_model if self.local else settings.model)
+        self.mode = "local" if self.local else "key" if self.auth != "subscription" and settings.claude_api_key else "subscription"
+        self.used_tools: list[str] = []  # the tools called in the last turn (the check of a local model reads it)
+        self.failure = ""  # why the local model gave no reply in the last turn, when it did not
         self._client: ClaudeSDKClient | None = None
         self._session_id: str | None = None
         self._lock = asyncio.Lock()
@@ -204,21 +235,22 @@ class Brain:
     def _options(self) -> ClaudeAgentOptions:
         WORKSPACE.mkdir(parents=True, exist_ok=True)
         self._servers = mcp_servers()
+        builtin = ["WebFetch", "Agent"] if self.local else ["WebSearch", "WebFetch", "Agent"]
         return ClaudeAgentOptions(
-            system_prompt=system_prompt(),
+            system_prompt=system_prompt(self.local),
             model=self.model,
             effort=settings.effort,
-            tools=["WebSearch", "WebFetch", "Agent"],
-            allowed_tools=["WebSearch", "WebFetch", "Agent", "Read", "Write", "Edit", "Glob", "Grep",
+            tools=builtin,
+            allowed_tools=[*builtin, "Read", "Write", "Edit", "Glob", "Grep",
                            *tools.tool_names, *desktop.tool_names, "mcp__playwright"],
-            agents=specialists(),
+            agents=specialists(self.model if self.local else ""),
             mcp_servers=self._servers,
             hooks={"PreToolUse": [HookMatcher(matcher="Agent|Task|mcp__playwright__.*", hooks=[self._before_tool], timeout=30)]},
             strict_mcp_config=True,
             setting_sources=[],  # keep the owner's own ~/.claude hooks, plugins and CLAUDE.md out
             permission_mode="dontAsk",
             cwd=WORKSPACE,
-            env={"ANTHROPIC_API_KEY": settings.claude_api_key} if self.mode == "key" else {},
+            env=local_model.env(self.model) if self.local else {"ANTHROPIC_API_KEY": settings.claude_api_key} if self.mode == "key" else {},
             resume=self._session_id,
             include_partial_messages=True,
             verbatim_prompts=True,
@@ -233,7 +265,7 @@ class Brain:
             client = ClaudeSDKClient(self._options())
             await client.connect()
             self._client = client
-            log.info("Claude connected via %s", "API key" if self.mode == "key" else "Max login")
+            log.info("brain connected via %s", {"key": "API key", "subscription": "Max login"}.get(self.mode, f"local model {self.model}"))
             self._browser_on = "playwright" in self._servers  # the CLI started it with the session…
             try:
                 await self.browser(False)  # …and it goes away until the navigateur needs it
@@ -315,12 +347,19 @@ class Brain:
     async def ask(self, text: str, channel: str, on_text: OnText | None = None) -> str:
         """Send one user turn; stream reply text to `on_text`; return the full reply."""
         prompt = f"{context_line(channel)}\n{text}"
+        if self.local and not self.model:
+            return await _said(local_model.unset(), on_text)
         async with self._lock:
             self._used = time.monotonic()
             if resources.governor and (notes := resources.governor.take_notes()):
                 prompt = "[ressources: " + " ".join(notes) + "]\n" + prompt
             try:
                 return await self._turn(prompt, on_text)
+            except LocalDown as e:  # never a silent fallback to Claude: the owner chose where his words go
+                log.error("the local model gave no reply (%s, HTTP %s)", e, e.status)
+                self.failure = str(e)
+                await self.close()
+                return await _said(local_model.refused(e.status) if e.status else local_model.down(), on_text)
             except AuthFailed as e:
                 if self.mode != "key" or self.auth != "key_then_subscription":
                     log.error("Claude authentication failed (%s, %s)", self.mode, e)
@@ -345,6 +384,8 @@ class Brain:
         await self.connect()
         await self._client.query(prompt)
 
+        self.used_tools, self.failure = [], ""
+        status: int | None = None
         parts: list[str] = []
         streamed = False
         failure: str | None = None
@@ -357,9 +398,11 @@ class Brain:
                     if on_text:
                         await on_text(ev["delta"]["text"])
             elif isinstance(msg, AssistantMessage) and msg.parent_tool_use_id is None:
-                if msg.error in AUTH_ERRORS:
-                    failure = msg.error
+                if msg.error in AUTH_ERRORS or (self.local and msg.error):
+                    said = " ".join(b.text for b in msg.content if isinstance(b, TextBlock))[:300]
+                    failure = f"{msg.error}: {said}" if self.local else msg.error  # the server's own words, for the journal
                     continue
+                self.used_tools += [b.name for b in msg.content if isinstance(b, ToolUseBlock)]
                 texts = [b.text for b in msg.content if isinstance(b, TextBlock)]
                 parts += texts
                 if on_text and not streamed:
@@ -367,8 +410,9 @@ class Brain:
                         await on_text(t)
             elif isinstance(msg, ResultMessage):
                 self._session_id = msg.session_id
-                if msg.is_error and msg.api_error_status in AUTH_HTTP_STATUSES:
-                    failure = failure or f"HTTP {msg.api_error_status}"
+                status = msg.api_error_status if msg.is_error else None
+                if status in AUTH_HTTP_STATUSES or (self.local and status):
+                    failure = failure or f"HTTP {status}"
         if failure:
-            raise AuthFailed(failure)
+            raise LocalDown(failure, status) if self.local else AuthFailed(failure)
         return "\n".join(p.strip() for p in parts if p.strip())

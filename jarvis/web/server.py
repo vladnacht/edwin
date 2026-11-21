@@ -25,7 +25,7 @@ log = logging.getLogger("jarvis.web")
 EDITABLE = {
     "ASSISTANT_NAME", "OWNER_NAME", "OWNER_TITLE", "TIMEZONE", "CLAP_THRESHOLD",
     "CLAUDE_API_KEY", "CLAUDE_AUTH", "JARVIS_MODEL", "JARVIS_MODEL_ENGINEER", "JARVIS_MODEL_STRATEGIST", "JARVIS_MODEL_NAVIGATOR",
-    "JARVIS_EFFORT", "OPENAI_API_KEY", "GEMINI_API_KEY",
+    "JARVIS_EFFORT", "OPENAI_API_KEY", "GEMINI_API_KEY", "BRAIN", "LOCAL_MODEL_URL", "LOCAL_MODEL", "LOCAL_MODEL_KEY",
     "ELEVENLABS_API_KEY", "ELEVENLABS_VOICE_ID", "ELEVENLABS_VOICE_ID_FR", "ELEVENLABS_VOICE_ID_EN", "ELEVENLABS_MODEL",
     "HEARING", "WHISPER_MODEL", "WHISPER_QUICK_MODEL", "FASTER_WHISPER_MODEL", "FASTER_WHISPER_QUICK_MODEL", "HF_TOKEN",
     "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET",
@@ -56,6 +56,14 @@ app = FastAPI(title="K.A.I.R.O.S.", lifespan=lifespan)
 
 def _short_model(name: str) -> str:
     return name.replace("claude-", "").replace("-", " ").title()
+
+
+def who_thinks() -> dict:
+    """The model behind the conversation and behind each specialist: Claude's, or the one local model for all."""
+    if settings.brain == "local":
+        return dict.fromkeys(("brain", "engineer", "strategist", "navigator"), settings.local_model or "modèle local à choisir")
+    return {"brain": _short_model(settings.model), "engineer": _short_model(settings.model_engineer),
+            "strategist": _short_model(settings.model_strategist), "navigator": _short_model(settings.model_navigator)}
 
 
 _permissions_cache: tuple[float, list] | None = None
@@ -106,9 +114,7 @@ async def snapshot() -> dict:
                                 "connected": imessage["connected"], "account": imessage["account"]},
                                {"id": "discord", "label": "Discord", "configured": discord["configured"],
                                 "connected": discord["connected"], "account": discord["account"]}],
-            "system": {"brain": _short_model(settings.model), "engineer": _short_model(settings.model_engineer),
-                       "strategist": _short_model(settings.model_strategist),
-                       "navigator": _short_model(settings.model_navigator),
+            "system": {**who_thinks(),
                        "browser": "Playwright · Chrome, à la demande" if (ROOT / "node_modules" / ".bin" / "mcp-server-playwright").exists() else "non installé",
                        "hearing": checks.hearing_info().get("detail", "—"), "voice": settings.tts_model.replace("eleven_", "").replace("_", " ")}}
 
@@ -247,6 +253,12 @@ async def test(service: str) -> dict:
 @app.get("/api/voices")
 async def voices(q: str = "") -> dict:
     return await checks.list_voices(q)
+
+
+@app.get("/api/local/models")
+async def local_models(url: str = "") -> dict:
+    """The models of the local server at this address (the saved one when empty)."""
+    return await checks.local_models(url)
 
 
 @app.post("/api/claude/login")

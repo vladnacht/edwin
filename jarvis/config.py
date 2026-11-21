@@ -81,6 +81,10 @@ class Settings:
     model_strategist: str = "claude-fable-5-1"  # dense, complex work needing long reflection
     model_navigator: str = "claude-sonnet-5-5"  # drives the browser and the Mac: needs reliable vision and judgement
     effort: str = "low"
+    brain: str = "claude"  # claude | local: who thinks. Claude unless the owner chose a local model
+    local_model_url: str = "http://localhost:1234"  # the local server (LM Studio's default; Ollama: http://localhost:11434)
+    local_model: str = ""  # the model, as that server names it
+    local_model_key: str = ""  # only when the owner set a key on his local server (secret, encrypted in the database)
     elevenlabs_api_key: str = ""
     voice_id: str = ""  # default voice
     voice_id_fr: str = ""  # native French voice, used when speaking French
@@ -135,6 +139,10 @@ class Settings:
         self.model_strategist = v.get("JARVIS_MODEL_STRATEGIST") or "claude-fable-5-1"
         self.model_navigator = v.get("JARVIS_MODEL_NAVIGATOR") or "claude-sonnet-5-5"
         self.effort = v.get("JARVIS_EFFORT") or "low"
+        self.brain = "local" if (v.get("BRAIN") or "").lower() == "local" else "claude"
+        self.local_model_url = v.get("LOCAL_MODEL_URL") or "http://localhost:1234"
+        self.local_model = v.get("LOCAL_MODEL", "")
+        self.local_model_key = v.get("LOCAL_MODEL_KEY", "")
         self.elevenlabs_api_key = v.get("ELEVENLABS_API_KEY", "")
         self.voice_id = v.get("ELEVENLABS_VOICE_ID", "")
         self.voice_id_fr = v.get("ELEVENLABS_VOICE_ID_FR", "")

@@ -78,6 +78,13 @@ async def check_claude(auth: str) -> None:
     report("OK" in reply.upper() and not reply.startswith("Je n'arrive"), label, reply[:120])
 
 
+async def check_local_model() -> None:
+    from .web import checks
+
+    result = await checks.local_model_check()
+    report(result["ok"], f"Local model ({settings.local_model or 'none chosen'})", result["detail"])
+
+
 def check_huggingface() -> None:
     req = urllib.request.Request(
         "https://huggingface.co/api/whoami-v2", headers={"Authorization": f"Bearer {settings.hf_token}"}
@@ -100,6 +107,9 @@ async def main() -> None:
     OUT_DIR.mkdir(exist_ok=True)
     await step("ElevenLabs", check_elevenlabs())
     await step("Local Whisper", check_local_whisper())
-    await step("Claude (API key)", check_claude("key"))
-    await step("Claude (Max login)", check_claude("subscription"))
+    if settings.brain == "local":
+        await step("Local model", check_local_model())
+    else:
+        await step("Claude (API key)", check_claude("key"))
+        await step("Claude (Max login)", check_claude("subscription"))
     await step("Hugging Face", asyncio.to_thread(check_huggingface))
