@@ -228,6 +228,8 @@ a:hover { color: var(--accent); }
 .extension .check { border-bottom: 0; }
 .extension .kind { color: var(--text-2); margin-left: 8px; }
 .extension .result { margin-top: 8px; }
+.extension .provides { margin: 8px 0 0; padding-left: 18px; font-size: 13.5px; color: var(--text-2); line-height: 1.45; }
+.extension .provides b { color: var(--text); font-weight: 600; }
 .actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; margin-top: 4px; }
 .result { margin-top: 12px; padding: 9px 12px; font-size: 14px; border: 1px solid var(--line); border-radius: 10px; color: var(--text-2); overflow-wrap: anywhere; }
 .result.ok { border-color: var(--accent-3); color: var(--accent); }
