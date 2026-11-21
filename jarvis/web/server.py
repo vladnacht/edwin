@@ -5,14 +5,14 @@ import logging
 import time
 from collections import deque
 from contextlib import asynccontextmanager
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .. import autostart, integrations, permissions, resources, settings_store
+from .. import autostart, extensions, integrations, permissions, resources, settings_store
 from ..config import settings
 from ..identity import TAGLINES
 from ..paths import ROOT, WEB_DIST
@@ -50,6 +50,20 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="K.A.I.R.O.S.", lifespan=lifespan)
+
+OWN_NAMES = {"localhost", "127.0.0.1", "::1"}
+
+
+@app.middleware("http")
+async def own_page_only(request: Request, call_next):
+    """He is driven from his own page, on this machine. A request that changes something is refused when another
+    site's page sends it (its Origin) or when it reaches him under another name (its Host): since extensions,
+    such a request can make him run a command on this Mac."""
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        origin = request.headers.get("origin")
+        if request.url.hostname not in OWN_NAMES or (origin and urlsplit(origin).hostname not in OWN_NAMES):
+            return JSONResponse({"ok": False, "detail": "Demande refusée : elle ne vient pas de la page de l'assistant."}, status_code=403)
+    return await call_next(request)
 
 
 # ---------- state & live events ----------
@@ -253,6 +267,46 @@ async def test(service: str) -> dict:
 @app.get("/api/voices")
 async def voices(q: str = "") -> dict:
     return await checks.list_voices(q)
+
+
+# ---------- extensions ----------
+
+class ExtensionBody(BaseModel):
+    name: str = ""  # empty for a new one: made from its label
+    label: str = ""
+    description: str = ""
+    kind: str = "stdio"
+    instructions: str = ""
+    command: str = ""
+    url: str = ""
+    secrets: dict[str, str] = {}
+    model: str = ""
+    enabled: bool = True
+
+
+@app.get("/api/extensions")
+async def extensions_list() -> dict:
+    return {"extensions": [extensions.public(e) for e in extensions.everything()]}
+
+
+@app.post("/api/extensions")
+async def extensions_save(body: ExtensionBody) -> dict:
+    ext = extensions.Extension(**{**body.model_dump(), "name": body.name or extensions.slug(body.label)})
+    if why := extensions.save(ext):
+        return {"ok": False, "detail": why}
+    return {"ok": True, "name": ext.name}
+
+
+@app.delete("/api/extensions/{name}")
+async def extensions_delete(name: str) -> dict:
+    extensions.delete(name)
+    return {"ok": True}
+
+
+@app.post("/api/extensions/{name}/test")
+async def extensions_test(name: str) -> dict:
+    ext = extensions.get(name)
+    return await extensions.probe(ext) if ext else {"ok": False, "detail": "Extension inconnue."}
 
 
 @app.get("/api/local/models")

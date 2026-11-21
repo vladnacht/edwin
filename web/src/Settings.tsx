@@ -1,15 +1,16 @@
 import { useEffect, useState } from "react";
 import { api, playClips, type Resources, type Result, type SetupData, type Snapshot, type Voice } from "./api";
+import { Extensions } from "./Extensions";
 import { Head } from "./head/Head";
 import { mb, useResources } from "./Home";
 import { Alerts, Connections, SystemPermissions, type Notice } from "./Integrations";
 import { MOTIONS, useMotion } from "./prefs";
 
-export type SectionId = "overview" | "cerveau" | "voix" | "oreilles" | "vous" | "connexions" | "alertes" | "ressources" | "permissions" | "verification";
+export type SectionId = "overview" | "cerveau" | "voix" | "oreilles" | "vous" | "connexions" | "extensions" | "alertes" | "ressources" | "permissions" | "verification";
 type Part = Exclude<SectionId, "overview">;
 const SECTIONS: { id: Part; label: string }[] = [
   { id: "cerveau", label: "Cerveau" }, { id: "voix", label: "Voix" }, { id: "oreilles", label: "Oreilles" }, { id: "vous", label: "Vous" },
-  { id: "connexions", label: "Connexions" }, { id: "alertes", label: "Alertes" }, { id: "ressources", label: "Ressources et veille" },
+  { id: "connexions", label: "Connexions" }, { id: "extensions", label: "Extensions" }, { id: "alertes", label: "Alertes" }, { id: "ressources", label: "Ressources et veille" },
   { id: "permissions", label: "Permissions" }, { id: "verification", label: "Vérification" },
 ];
 const MODELS = [
@@ -380,6 +381,14 @@ export function Settings({ snap, level, initial, notice, onClose }: Props) {
           </div>
         )}
 
+        {section === "extensions" && (
+          <div className="section">
+            <header><h1>Ce qu'on lui branche</h1><p>N'importe quel serveur MCP, ou un agent à vous. {name} le confie à un spécialiste : le service démarre quand ce spécialiste travaille et s'arrête quand il a fini.</p></header>
+            <Extensions name={name} local={local} />
+            {walk}
+          </div>
+        )}
+
         {section === "alertes" && (
           <div className="section">
             <header><h1>Quand il vous prévient</h1><p>Ce que {name} vous écrit sans que vous le demandiez, à quelle heure, et par quel canal.</p></header>
@@ -454,6 +463,7 @@ function systems(data: SetupData, values: Record<string, string>, snap: Snapshot
     oreilles: { ok: ears, state: ears ? "prêtes" : "modèle absent", text: data.hearing?.detail ?? "Reconnaissance vocale." },
     vous: { ok: you, state: you ? "réglé" : "à régler", text: you ? `Il s'appelle ${values.ASSISTANT_NAME} et vous dit « ${values.OWNER_TITLE} ».` : "Son prénom et votre titre." },
     connexions: { ok: null, state: `${linked.length} sur ${links.length}`, text: linked.length ? `${linked.map((c) => c.label).join(", ")} ${linked.length > 1 ? "répondent" : "répond"}.` : "Aucune connexion pour l'instant : elles sont facultatives." },
+    extensions: { ok: null, state: "à la demande", text: "Serveurs MCP et agents, démarrés seulement quand il s'en sert." },
     alertes: { ok: null, state: `${alerts} sur ${ALERT_KEYS.length}`, text: `Point du matin ${values.BRIEFING_TIME === "" ? "désactivé" : `à ${values.BRIEFING_TIME || "08:00"}`}.` },
     ressources: { ok: usage ? usage.total_mb <= usage.budget_mb : null, state: usage ? `${mb(usage.total_mb)} sur ${mb(usage.budget_mb)}` : "mesure…", text: `Un budget par partie. Veille après ${minutes(standby)} sans échange.` },
     permissions: { ok: perms.length ? granted === perms.length : null, state: perms.length ? `${granted} sur ${perms.length}` : "vérification…",

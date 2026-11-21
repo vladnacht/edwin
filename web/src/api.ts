@@ -107,6 +107,12 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+/** An MCP server or an agent of the owner's own. `secrets` holds the names of its keys with a hint, never a value. */
+export interface Extension {
+  name: string; label: string; description: string; kind: "stdio" | "http" | "agent"; instructions: string;
+  command: string; url: string; secrets: Record<string, string>; model: string; enabled: boolean; specialist?: string;
+}
+
 export type Resources = {
   total_mb: number; budget_mb: number; cpu: number; mode: "stopped" | "standby" | "awake";
   machine: { ram_mb: number; available_mb: number; cores: number };
@@ -123,6 +129,11 @@ export const api = {
   complete: () => call<{ ok: boolean }>("/api/setup/complete", { method: "POST" }),
   test: (service: string) => call<Result>(`/api/test/${service}`, { method: "POST" }),
   voices: (q = "") => call<Result>(`/api/voices?q=${encodeURIComponent(q)}`),
+  extensions: () => call<{ extensions: Extension[] }>("/api/extensions"),
+  saveExtension: (extension: Omit<Extension, "specialist">) =>
+    call<{ ok: boolean; detail?: string; name?: string }>("/api/extensions", { method: "POST", body: JSON.stringify(extension) }),
+  deleteExtension: (name: string) => call<{ ok: boolean }>(`/api/extensions/${encodeURIComponent(name)}`, { method: "DELETE" }),
+  testExtension: (name: string) => call<Result>(`/api/extensions/${encodeURIComponent(name)}/test`, { method: "POST" }),
   localModels: (url = "") => call<Result>(`/api/local/models?url=${encodeURIComponent(url)}`),
   claudeLogin: () => call<Result>("/api/claude/login", { method: "POST" }),
   claudeStatus: () => call<{ loggedIn: boolean; detail: string }>("/api/claude/status"),

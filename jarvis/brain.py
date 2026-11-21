@@ -22,7 +22,7 @@ from claude_agent_sdk import (
     ToolUseBlock,
 )
 
-from . import desktop, local_model, memory, resources, tools
+from . import desktop, extensions, local_model, memory, resources, tools
 from .config import DATA, ROOT, settings
 from .identity import NAME_MEANINGS
 
@@ -148,8 +148,9 @@ def specialists(local: str = "") -> dict[str, AgentDefinition]:
 def keep_in_foreground(tool_input: dict) -> dict:
     """The PreToolUse answer for a delegation. The model sometimes starts a specialist in the background:
     the turn then ends on « il s'en occupe » and the specialist's result never reaches the owner (seen on a
-    real mission). A delegation always runs in the foreground: its result is part of the same reply."""
-    if not tool_input.get("run_in_background"):
+    real mission). A delegation always runs in the foreground: its result is part of the same reply. Said
+    explicitly even when the model left the choice out: the engine then decides, and it may choose the background."""
+    if tool_input.get("run_in_background") is False:
         return {}
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
                                    "updatedInput": {**tool_input, "run_in_background": False}}}
@@ -242,8 +243,9 @@ class Brain:
             effort=settings.effort,
             tools=builtin,
             allowed_tools=[*builtin, "Read", "Write", "Edit", "Glob", "Grep",
-                           *tools.tool_names, *desktop.tool_names, "mcp__playwright"],
-            agents=specialists(self.model if self.local else ""),
+                           *tools.tool_names, *desktop.tool_names, "mcp__playwright", *extensions.allowed_tools()],
+            # the owner's extensions are specialists too; each carries its own server, started only while it works
+            agents={**extensions.specialists(self.model if self.local else ""), **specialists(self.model if self.local else "")},
             mcp_servers=self._servers,
             hooks={"PreToolUse": [HookMatcher(matcher="Agent|Task|mcp__playwright__.*", hooks=[self._before_tool], timeout=30)]},
             strict_mcp_config=True,

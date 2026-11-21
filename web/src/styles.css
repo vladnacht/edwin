@@ -214,15 +214,20 @@ a:hover { color: var(--accent); }
 .card .lead { margin: 0 0 14px; color: var(--text-2); font-size: 14.5px; line-height: 1.5; }
 .card label { display: block; margin: 14px 0 6px; font-size: 13.5px; color: var(--text-2); }
 .card > label:first-child { margin-top: 0; }
-.card input[type="text"], .card input[type="password"], .card input[type="number"], .card select {
+.card input[type="text"], .card input[type="password"], .card input[type="number"], .card select, .card textarea {
   width: 100%; min-height: 44px; padding: 0 12px; background: var(--bg); color: var(--text); border: 1px solid var(--line-strong); border-radius: 10px; outline: none;
 }
-.card input:focus, .card select:focus { border-color: var(--accent); }
+.card input:focus, .card select:focus, .card textarea:focus { border-color: var(--accent); }
 .card input[type="range"] { width: 100%; height: 44px; margin: 0; accent-color: var(--accent); }
 .hint { font-size: 13.5px; color: var(--text-2); margin-top: 6px; line-height: 1.45; }
 .hint a, .card a:not(.btn) { color: var(--accent); }
 .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .row.spread { justify-content: space-between; }
+.card textarea { height: auto; min-height: 88px; padding: 10px 14px; resize: vertical; font-family: var(--mono, ui-monospace, monospace); font-size: 13.5px; line-height: 1.5; }
+.extension { padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.extension .check { border-bottom: 0; }
+.extension .kind { color: var(--text-2); margin-left: 8px; }
+.extension .result { margin-top: 8px; }
 .actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; margin-top: 4px; }
 .result { margin-top: 12px; padding: 9px 12px; font-size: 14px; border: 1px solid var(--line); border-radius: 10px; color: var(--text-2); overflow-wrap: anywhere; }
 .result.ok { border-color: var(--accent-3); color: var(--accent); }
