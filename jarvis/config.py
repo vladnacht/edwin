@@ -1,7 +1,9 @@
 """Settings, from three layers: process environment > web setup (database) > .env file.
 
 The database is what the web setup writes; .env stays for developers; an explicit
-environment variable wins over both (handy for tests).
+environment variable wins over both (handy for tests). Keys and tokens are the exception:
+they are read from the database only, where they are encrypted, never from a file or the
+environment, so that none can end up in the code or in a commit.
 """
 
 import os
@@ -33,10 +35,38 @@ def _int(value: str | None) -> int:
 CHANNELS = ("imessage", "discord", "both")  # PREFERRED_CHANNEL: where reminders, the briefing and alerts go
 
 
+MOVED = "is kept encrypted in the database (Réglages), no longer in this file"
+
+
+def adopt_secrets() -> list[str]:
+    """Keys and tokens live in the database only, encrypted. One found in `.env` (an older installation, or a
+    developer's habit) is moved there, unless the database already has its own, and its line leaves the file."""
+    path = ROOT / ".env"
+    if not path.exists():
+        return []
+    found = {k: v.strip() for k, v in dotenv_values(path).items() if k in settings_store.SECRET_KEYS and v and v.strip()}
+    if not found:
+        return []
+    saved = settings_store.get_all()
+    settings_store.set_many({k: v for k, v in found.items() if not saved.get(k)})
+
+    def without_secret(line: str) -> str:
+        name = line.split("=", 1)[0].removeprefix("export ").strip()
+        return f"# {name} {MOVED}" if "=" in line and name in found else line
+
+    draft = path.with_name(".env.tmp")
+    draft.write_text("\n".join(without_secret(line) for line in path.read_text().splitlines()) + "\n")
+    draft.chmod(0o600)
+    draft.replace(path)  # in one step: the server and the worker may both be starting
+    return sorted(found)
+
+
 def _layers() -> dict[str, str]:
-    values = {k: v for k, v in dotenv_values(ROOT / ".env").items() if v is not None}
+    adopt_secrets()
+    secret = settings_store.SECRET_KEYS
+    values = {k: v for k, v in dotenv_values(ROOT / ".env").items() if v is not None and k not in secret}
     values.update(settings_store.get_all())
-    values.update({k: os.environ[k] for k in values if k in os.environ})
+    values.update({k: os.environ[k] for k in values if k in os.environ and k not in secret})  # a key is never read from the environment
     values.update({k: v for k, v in os.environ.items() if k.startswith("KAIROS_")})
     return {k: v.strip() for k, v in values.items()}
 
