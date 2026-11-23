@@ -12,7 +12,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .. import autostart, extensions, integrations, permissions, resources, settings_store
+from .. import autostart, extensions, integrations, lessons, permissions, resources, settings_store
 from ..config import settings
 from ..identity import TAGLINES
 from ..paths import ROOT, WEB_DIST
@@ -267,6 +267,22 @@ async def test(service: str) -> dict:
 @app.get("/api/voices")
 async def voices(q: str = "") -> dict:
     return await checks.list_voices(q)
+
+
+# ---------- what he learnt from corrections (a local brain only) ----------
+
+@app.get("/api/lessons")
+async def lessons_list() -> dict:
+    return {"enabled": lessons.enabled(), "untrained": len(lessons.untrained()),
+            "lessons": [{"id": x.id, "question": x.question, "wrong": x.wrong, "right": x.right, "state": x.state, "why": x.why,
+                         "sources": x.sources, "examples": len(x.examples), "trained": bool(x.trained)}
+                        for x in reversed(lessons.everything())]}
+
+
+@app.delete("/api/lessons/{lesson_id}")
+async def lessons_delete(lesson_id: int) -> dict:
+    lessons.delete(lesson_id)
+    return {"ok": True}
 
 
 # ---------- extensions ----------
