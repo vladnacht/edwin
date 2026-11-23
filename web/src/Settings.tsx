@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, playClips, type Resources, type Result, type SetupData, type Snapshot, type Voice } from "./api";
 import { Extensions } from "./Extensions";
 import { Head } from "./head/Head";
+import { Lessons } from "./Lessons";
 import { mb, useResources } from "./Home";
 import { Alerts, Connections, SystemPermissions, type Notice } from "./Integrations";
 import { MOTIONS, useMotion } from "./prefs";
@@ -229,12 +230,14 @@ export function Settings({ snap, level, initial, notice, onClose }: Props) {
                 <ResultLine r={result} />
               </div>
             )}
+            {local && <Lessons name={name} />}
             {local && (
               <div className="card">
                 <h2>Ce qui change avec un modèle local</h2>
                 <div className="checks">
                   <div className="check"><span>Un seul modèle</span><small>Il tient la conversation et fait aussi le travail des spécialistes.</small></div>
-                  <div className="check"><span>Pas de recherche web</span><small>C'est un service de Claude. Il lit toujours une page dont il a l'adresse.</small></div>
+                  <div className="check"><span>Recherche web</span><small>Celle de Claude n'existe plus ; il cherche avec DuckDuckGo, sans clé, puis lit les pages.</small></div>
+                  <div className="check"><span>Apprentissage</span><small>Il retient vos corrections une fois vérifiées. Avec Claude, cet apprentissage est coupé.</small></div>
                   <div className="check"><span>Mémoire</span><small>Le modèle occupe sa propre mémoire, hors du budget de l'assistant : LM Studio ou Ollama la tient.</small></div>
                   <div className="check"><span>S'il ne répond pas</span><small>{name} le dit et attend : il ne repasse jamais par Claude sans vous.</small></div>
                 </div>

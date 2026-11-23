@@ -1,6 +1,7 @@
 """Jarvis's own tools, served to Claude through an in-process MCP server named "jarvis"."""
 
 import asyncio
+import functools
 import tempfile
 from collections.abc import Awaitable, Callable
 from datetime import datetime
@@ -226,16 +227,78 @@ async def stop_mission(args):
     return _ok(" ".join(f"Mission {m.id} stopped." for m in stopped))
 
 
+@tool("learn_correction", "The owner corrects a FACT you stated (« non, c'est… », « tu te trompes, … »). Note the correction: it is "
+      "then verified on the Internet in the background, and once confirmed you remember it and the local model is trained on "
+      "it. Do not argue and do not simply agree: call this, then tell him you are checking and will remember it. Not for a "
+      "preference or a fact about him (that is `remember`).",
+      {"question": Annotated[str, "The question as it was asked, self-contained"],
+       "wrong_answer": Annotated[str, "What you had answered"],
+       "right_answer": Annotated[str, "What the owner says the right answer is"]})
+async def learn_correction(args):
+    from . import lessons, missions
+
+    if not lessons.enabled():
+        return _err("Learning from corrections only exists with a local model as the brain.")
+    lesson = lessons.add(args["question"], args["wrong_answer"], args["right_answer"])
+    started = missions.manager.start(lessons.verification_goal(lesson)) if missions.manager else None
+    if isinstance(started, missions.Mission):
+        return _ok(f"Noted as lesson {lesson.id}; its verification is under way (mission {started.id}).")
+    return _ok(f"Noted as lesson {lesson.id}. Its verification could not start now"
+               + (f" ({started})" if started else "") + "; it stays pending until it is verified.")
+
+
+@tool("conclude_lesson", "Save what the verification of a lesson found: the verdict, the reason, the sources and, when confirmed, "
+      "the examples the local model will be trained on. It answers with what is missing when it is not enough.",
+      {"type": "object",
+       "properties": {"id": {"type": "integer", "description": "The lesson's number"},
+                      "verdict": {"type": "string", "enum": ["confirmed", "contested"]},
+                      "justification": {"type": "string", "description": "Why the answer is right, or what the sources say, in the owner's language"},
+                      "sources": {"type": "array", "items": {"type": "string"}, "description": "Addresses of the pages read"},
+                      "examples": {"type": "array", "description": "Only when confirmed: the question asked in other ways, each with the right answer and its reason",
+                                   "items": {"type": "object", "properties": {"question": {"type": "string"}, "answer": {"type": "string"}},
+                                             "required": ["question", "answer"]}}},
+       "required": ["id", "verdict", "justification", "sources"]})
+async def conclude_lesson(args):
+    from . import lessons
+
+    saved = lessons.conclude(int(args["id"]), args["verdict"], args.get("justification", ""), list(args.get("sources") or []),
+                             list(args.get("examples") or []))
+    if isinstance(saved, str):
+        return _err(saved)
+    return _ok(f"Lesson {saved.id} saved as {saved.state}" + (f", with {len(saved.examples)} examples." if saved.examples else "."))
+
+
+@tool("web_search", "Search the web: titles, addresses and extracts of the first results. Read a result with WebFetch.",
+      {"query": Annotated[str, "What to look for, in the language of the pages wanted"]})
+async def web_search(args):
+    from . import websearch
+
+    try:
+        found = await websearch.search(args["query"])
+    except Exception as e:
+        return _err(f"The search did not go through: {type(e).__name__}: {e}"[:300])
+    return _ok("\n\n".join(f"{r.title}\n{r.url}\n{r.extract}" for r in found) or "No result.")
+
+
 from . import tools_github, tools_google  # noqa: E402  (they only need the SDK and integrations)
 
-ALL_TOOLS = [*tools_google.TOOLS, *tools_github.TOOLS, stop_assistant, end_conversation, resource_usage, remember, forget, set_reminder, list_reminders, cancel_reminder, message_owner, call_owner, start_mission, list_missions, stop_mission,
+ALL_TOOLS = [*tools_google.TOOLS, *tools_github.TOOLS, stop_assistant, end_conversation, resource_usage, remember, forget, set_reminder, list_reminders, cancel_reminder, message_owner, call_owner, start_mission, list_missions, stop_mission, learn_correction, conclude_lesson, web_search,
              open_app, open_url, list_shortcuts, run_shortcut]
-server = create_sdk_mcp_server(SERVER_NAME, tools=ALL_TOOLS)
-tool_names = [f"mcp__{SERVER_NAME}__{t.name}" for t in ALL_TOOLS]
 
 # A background mission works alone: it starts no mission of its own, and what ends a conversation, turns the
 # assistant off or rings the owner's phone stays with the conversation.
-NOT_IN_A_MISSION = {"start_mission", "list_missions", "stop_mission", "stop_assistant", "end_conversation", "call_owner"}
-MISSION_TOOLS = [t for t in ALL_TOOLS if t.name not in NOT_IN_A_MISSION]
-mission_server = create_sdk_mcp_server(SERVER_NAME, tools=MISSION_TOOLS)
-mission_tool_names = [f"mcp__{SERVER_NAME}__{t.name}" for t in MISSION_TOOLS]
+NOT_IN_A_MISSION = {"start_mission", "list_missions", "stop_mission", "stop_assistant", "end_conversation", "call_owner",
+                    "learn_correction"}
+# Learning from corrections, and the web search that goes with it, only exist with a local model as the brain
+# (Claude is not trained, and searches the web with the engine's own tool).
+LOCAL_ONLY = {"learn_correction", "conclude_lesson", "web_search"}
+
+
+@functools.cache
+def kit(mission: bool = False, local: bool = False) -> tuple[Any, list[str]]:
+    """The assistant's own tools for one kind of session: their MCP server, and their names as the engine knows them."""
+    offered = [t for t in ALL_TOOLS if (local or t.name not in LOCAL_ONLY) and not (mission and t.name in NOT_IN_A_MISSION)]
+    return create_sdk_mcp_server(SERVER_NAME, tools=offered), [f"mcp__{SERVER_NAME}__{t.name}" for t in offered]
+
+
+server, tool_names = kit()

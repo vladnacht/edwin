@@ -22,7 +22,7 @@ from claude_agent_sdk import (
     ToolUseBlock,
 )
 
-from . import desktop, extensions, local_model, memory, missions, resources, tools
+from . import desktop, extensions, lessons, local_model, memory, missions, resources, tools
 from .config import DATA, ROOT, settings
 from .identity import NAME_MEANINGS
 
@@ -60,12 +60,13 @@ BROWSER_IDLE = 600  # seconds without a browser tool call before the Playwright 
 BROWSER_CHECK = 30  # how often the idle timer is checked
 
 
-def mcp_servers(mission: bool = False) -> dict:
+def mcp_servers(mission: bool = False, local: bool = False) -> dict:
     """The session's MCP servers. Playwright is declared here but only runs on demand: see Brain.browser.
     A background mission has the assistant's own tools only: the screen and the browser stay with the conversation."""
+    own = tools.kit(mission, local)[0]
     if mission:
-        return {tools.SERVER_NAME: tools.mission_server}
-    servers = {tools.SERVER_NAME: tools.server, desktop.SERVER_NAME: desktop.server}
+        return {tools.SERVER_NAME: own}
+    servers = {tools.SERVER_NAME: own, desktop.SERVER_NAME: desktop.server}
     if PLAYWRIGHT_BIN.exists():
         BROWSER_PROFILE.mkdir(parents=True, exist_ok=True)
         servers["playwright"] = {
@@ -177,9 +178,13 @@ def connected_services() -> str:
     return "\n".join(lines) or "(none yet — the owner can connect Google, GitHub and Notion in Réglages → Connexions)"
 
 
-LOCAL_NOTE = ("\n\nYou are running on a local model on the owner's machine, not on Claude. There is no WebSearch tool in this "
-              "mode: read a page with WebFetch when you have its address, otherwise say plainly that you cannot search the web "
-              "on a local model. Your specialists run on the same model as you.")
+LOCAL_NOTE = ("\n\nYou are running on a local model on the owner's machine, not on Claude. The engine's WebSearch tool does not "
+              "exist in this mode: search the web with `web_search`, then read a page with WebFetch. Your specialists run on the "
+              "same model as you. When the owner corrects a FACT you stated, call `learn_correction` (the question, what you had "
+              "answered, what he says): the correction is verified on the Internet in the background, and once confirmed you keep "
+              "it and are trained on it. Tell him in one sentence that you are checking; do not argue, and do not just agree. A message that begins with "
+              "`[leçons: …]` carries what a verification concluded since: answer accordingly from then on, and tell him the "
+              "verdict and its reason briefly.")
 
 
 MISSION_NOTE = ("\n\nYou are carrying out a mission in the background, alone, in a session of your own: the owner is not "
@@ -206,7 +211,7 @@ def system_prompt(local: bool = False) -> str:
                       f"- Mandatory: call {owner} « {title} » (in English « {TITLES_EN.get(title.lower(), title)} ») — "
                       "when answering a call, in greetings, and regularly in your replies." if title else ""),
         memory=memory.as_prompt(),
-    ) + (LOCAL_NOTE if local else "")
+    ) + (LOCAL_NOTE + lessons.as_prompt() if local else "")
 
 
 def context_line(channel: str) -> str:
@@ -248,12 +253,13 @@ class Brain:
 
     def _options(self) -> ClaudeAgentOptions:
         WORKSPACE.mkdir(parents=True, exist_ok=True)
-        self._servers = mcp_servers(self.mission)
+        self._servers = mcp_servers(self.mission, self.local)
         local = self.model if self.local else ""
         agents = {**extensions.specialists(local), **specialists(local)}
         if self.mission:
             agents = {name: agent for name, agent in agents.items() if name not in ("navigateur", "ordinateur")}
-        own = tools.mission_tool_names if self.mission else [*tools.tool_names, *desktop.tool_names, "mcp__playwright"]
+        mine = tools.kit(self.mission, self.local)[1]
+        own = mine if self.mission else [*mine, *desktop.tool_names, "mcp__playwright"]
         builtin = ["WebFetch", "Agent"] if self.local else ["WebSearch", "WebFetch", "Agent"]
         return ClaudeAgentOptions(
             system_prompt=system_prompt(self.local) + (MISSION_NOTE if self.mission else ""),
@@ -372,6 +378,8 @@ class Brain:
         async with self._lock:
             self._used = time.monotonic()
             if not self.mission:  # what the machine and the missions did meanwhile is told to the conversation, not to a mission
+                if self.local and (learnt := lessons.take_notes()):
+                    prompt = "[leçons: " + " | ".join(learnt) + "]\n" + prompt
                 if missions.manager and (ended := missions.manager.take_notes()):
                     prompt = "[missions: " + " | ".join(ended) + "]\n" + prompt
                 if resources.governor and (notes := resources.governor.take_notes()):

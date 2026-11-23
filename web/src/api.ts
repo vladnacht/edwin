@@ -118,6 +118,12 @@ export interface Extension {
 }
 export type ExtensionDraft = Omit<Extension, "specialist" | "provides" | "broken">;
 
+/** A correction the owner made, and what its verification found. `examples` is how many training examples it has. */
+export interface Lesson {
+  id: number; question: string; wrong: string; right: string; state: "pending" | "confirmed" | "contested";
+  why: string; sources: string[]; examples: number; trained: boolean;
+}
+
 export type Resources = {
   total_mb: number; budget_mb: number; cpu: number; mode: "stopped" | "standby" | "awake";
   machine: { ram_mb: number; available_mb: number; cores: number };
@@ -139,6 +145,8 @@ export const api = {
     call<{ ok: boolean; detail?: string; name?: string }>("/api/extensions", { method: "POST", body: JSON.stringify(extension) }),
   deleteExtension: (name: string) => call<{ ok: boolean }>(`/api/extensions/${encodeURIComponent(name)}`, { method: "DELETE" }),
   testExtension: (name: string) => call<Result>(`/api/extensions/${encodeURIComponent(name)}/test`, { method: "POST" }),
+  lessons: () => call<{ enabled: boolean; untrained: number; lessons: Lesson[] }>("/api/lessons"),
+  deleteLesson: (id: number) => call<{ ok: boolean }>(`/api/lessons/${id}`, { method: "DELETE" }),
   localModels: (url = "") => call<Result>(`/api/local/models?url=${encodeURIComponent(url)}`),
   claudeLogin: () => call<Result>("/api/claude/login", { method: "POST" }),
   claudeStatus: () => call<{ loggedIn: boolean; detail: string }>("/api/claude/status"),
