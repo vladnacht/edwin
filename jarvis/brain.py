@@ -22,7 +22,7 @@ from claude_agent_sdk import (
     ToolUseBlock,
 )
 
-from . import desktop, extensions, lessons, local_model, memory, missions, resources, tools
+from . import consent, desktop, extensions, lessons, local_model, memory, missions, resources, tools
 from .config import DATA, ROOT, settings
 from .identity import NAME_MEANINGS
 
@@ -246,6 +246,7 @@ class Brain:
         self._janitor: asyncio.Task | None = None
         self._used = time.monotonic()  # the last turn, for the idle timer
         self._connecting = asyncio.Lock()
+        self.consent = consent.Consent()  # the owner's yes, read by the code, before anything that cannot be undone
 
     @property
     def connected(self) -> bool:
@@ -271,7 +272,8 @@ class Brain:
             agents=agents,
             mcp_servers=self._servers,
             **extensions.plugins(),  # his plugins: loaded by the engine, their hooks off (see extensions.py)
-            hooks={"PreToolUse": [HookMatcher(matcher="Agent|Task|mcp__playwright__.*", hooks=[self._before_tool], timeout=30)]},
+            hooks={"PreToolUse": [HookMatcher(matcher="Agent|Task|mcp__playwright__.*", hooks=[self._before_tool], timeout=30),
+                                  HookMatcher(matcher=consent.matcher(tools.SERVER_NAME), hooks=[self._before_sensitive])]},
             strict_mcp_config=True,
             setting_sources=[],  # keep the owner's own ~/.claude hooks, plugins and CLAUDE.md out
             permission_mode="dontAsk",
@@ -341,6 +343,9 @@ class Brain:
                 log.warning("could not start the browser bridge: %s", e)
         return keep_in_foreground(tool_input) if delegation else {}
 
+    async def _before_sensitive(self, data: dict, tool_use_id: str | None, context: dict) -> dict:
+        return self.consent.check(data.get("tool_name", ""), data.get("tool_input") or {})
+
     async def browser(self, on: bool) -> None:
         """Start or stop the Playwright bridge inside the running session."""
         if not self._client or "playwright" not in self._servers:
@@ -378,6 +383,7 @@ class Brain:
         async with self._lock:
             self._used = time.monotonic()
             if not self.mission:  # what the machine and the missions did meanwhile is told to the conversation, not to a mission
+                self.consent.heard(text)  # before the turn: only his own words can grant what was asked
                 if self.local and (learnt := lessons.take_notes()):
                     prompt = "[leçons: " + " | ".join(learnt) + "]\n" + prompt
                 if missions.manager and (ended := missions.manager.take_notes()):
